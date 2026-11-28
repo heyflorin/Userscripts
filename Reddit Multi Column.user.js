@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Multi Column
 // @namespace    https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
-// @version      0.3.30
+// @version      0.3.31
 // @description  Multi column layout for reddit redesign (with SPA nav support)
 // @author       Can Altıparmak
 // @homepageURL  https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
@@ -13,6 +13,29 @@
 // @updateURL https://update.greasyfork.org/scripts/371490/Reddit%20Multi%20Column.meta.js
 // ==/UserScript==
 /* jshint esversion: 6 */
+
+// --- 0.3.31 ------------------------------------------------------------------
+// 1. FIRST POSTS ON A SUBREDDIT WEREN'T CLICKABLE. Since 0.3.30 each
+//    <faceplate-batch> is an absolutely positioned, full-width box over the
+//    span of its cards. Later in the DOM than the server-rendered posts that
+//    sit directly in the feed, the first batch stacked on top of them and its
+//    transparent box ate every click. Batch boxes and virtualization spacers
+//    are now pointer-events:none; the cards (and anything else) inside a batch
+//    get pointer-events back, so every card stays clickable.
+//
+// 2. BLANK SCROLL SPACE / FEED "RUNNING OUT". Three fixes:
+//      - The loader is parked under the SHORTEST column (where cards run out
+//        first) instead of under the tallest, so the next page is fetched as
+//        soon as any column ends rather than after a screen of empty space.
+//      - Virtualization spacers whose swap arrived as two mutation records
+//        are now paired with their cards too. An unpaired spacer kept its
+//        one-column-high size in normal flow; the feed now also clips its
+//        vertical overflow so nothing in flow can extend the page past the
+//        last card.
+//      - Near the bottom, a loader that produced no new posts for 2.5s is
+//        re-triggered (eager loading after repeated stalls), and when no
+//        loader remains the feed shows "You've reached the end of this feed."
+// -----------------------------------------------------------------------------
 
 // --- 0.3.30 ------------------------------------------------------------------
 // Fixes "the grid only appears once I scroll", "holes open up in the columns
@@ -490,6 +513,44 @@
             html.rmc-grid shreddit-feed hr {
                 display: none !important;
             }
+            /* Batches and virtualization spacers are absolutely positioned
+               boxes spanning the full grid width (so Reddit's virtualizer sees
+               real geometry — see 0.3.30). Being later in the DOM, a batch box
+               stacks ABOVE every earlier card it overlaps, e.g. the first,
+               server-rendered posts that sit directly in the feed, and its
+               transparent box swallowed their clicks. The boxes themselves
+               must never take pointer input; everything inside them does. */
+            html.rmc-grid shreddit-feed faceplate-batch,
+            html.rmc-grid shreddit-feed .virtualized-placeholder {
+                pointer-events: none !important;
+            }
+            html.rmc-grid shreddit-feed faceplate-batch > :not(.virtualized-placeholder),
+            html.rmc-grid shreddit-feed faceplate-batch article,
+            html.rmc-grid shreddit-feed faceplate-batch shreddit-ad-post,
+            html.rmc-grid shreddit-feed faceplate-batch faceplate-partial {
+                pointer-events: auto !important;
+            }
+            /* The feed's height is exactly the grid (cards + loader). Anything
+               Reddit leaves in normal flow inside it (e.g. a spacer we could
+               not pair with its cards, which keeps the height of its cards
+               stacked in ONE column) must not extend the page past the last
+               card — that was the blank scroll space below the feed. Only the
+               vertical axis is clipped; a small margin keeps card shadows. */
+            html.rmc-grid shreddit-feed {
+                overflow-y: clip !important;
+                overflow-clip-margin: ${GAP}px;
+            }
+            #rmc-feed-end {
+                display: none;
+                text-align: center;
+                padding: 24px ${GAP}px 48px;
+                font-size: 14px;
+                opacity: 0.7;
+                color: var(--color-neutral-content-weak, #8a8a8a);
+            }
+            html.rmc-grid #rmc-feed-end.rmc-show {
+                display: block;
+            }
             html.rmc-grid shreddit-feed article,
             html.rmc-grid shreddit-feed shreddit-ad-post,
             html.rmc-grid shreddit-feed faceplate-partial {
@@ -941,11 +1002,16 @@
             }
         }
 
-        // Park loaders below the grid, out of the card flow. A partial that has
-        // already loaded real posts is left static so those posts anchor to the
-        // feed; a pure loader/skeleton is pinned just under the last card, where
-        // scrolling to the bottom still reaches it to trigger the next page.
-        let bottom = gridHeight;
+        // Park loaders out of the card flow. A partial that has already loaded
+        // real posts is left static so those posts anchor to the feed; a pure
+        // loader/skeleton is pinned under the SHORTEST column — the first place
+        // the user runs out of cards — so it comes into view (and Reddit
+        // fetches the next page) as soon as any column ends, instead of only
+        // after scrolling past blank space to the bottom of the tallest one.
+        const loaderCol = columns ? tops.indexOf(Math.min(...tops)) : 0;
+        const loaderLeft = GAP + loaderCol * (colWidthPx + GAP);
+        let loaderBottom = columns ? tops[loaderCol] : GAP;
+        let loaderCount = 0;
         for (const it of items) {
             if (!it.isPartial) continue;
             const node = it.node;
@@ -956,19 +1022,22 @@
                 }
                 continue;
             }
+            loaderCount++;
             const lh = node.offsetHeight || 0;
-            const topPx = bottom - frameTop(it.frame);
-            const lkey = `loader|${topPx}|${colWidthPx.toFixed(2)}`;
+            const topPx = loaderBottom - frameTop(it.frame);
+            const lkey = `loader|${topPx}|${loaderLeft.toFixed(2)}|${colWidthPx.toFixed(2)}`;
             if (node.dataset.rmcKey !== lkey) {
                 node.dataset.rmcKey = lkey;
                 node.setAttribute(
                     "style",
-                    `position:absolute; top:${topPx}px; left:${GAP}px; width:${colWidthPx}px; margin:0; padding:0`
+                    `position:absolute; top:${topPx}px; left:${loaderLeft}px; width:${colWidthPx}px; margin:0; padding:0`
                 );
             }
-            if (lh) bottom += lh + GAP;
+            if (lh) loaderBottom += lh + GAP;
         }
+        if (loaderCount) lastLoaderSeen = now;
 
+        const bottom = Math.max(gridHeight, loaderBottom);
         if (bottom > GAP && parent.style.height !== bottom + "px") parent.style.height = bottom + "px";
     };
 
@@ -995,6 +1064,94 @@
         if (orig == null) node.removeAttribute('style');
         else node.setAttribute('style', orig);
         node.__rmcOrigStyle = undefined;
+    };
+
+    // --- Feed tail: keep loading, or say it's the end -----------------------
+    // Near the bottom of the grid one of two things must be true: a loader is
+    // there and new posts arrive, or the feed has genuinely ended and we say
+    // so. Previously neither was guaranteed — a loader whose one-shot lazy
+    // load had already fired (or failed) just sat there, and an ended feed
+    // looked exactly like a stuck one.
+    const STALL_MS = 2500;      // near the bottom with a loader but no new posts
+    const END_GRACE_MS = 2000;  // no loader at all for this long = end of feed
+    let lastLoaderSeen = 0;
+    let stall = null;           // { since, size, nudges, loader }
+    let endNotice = null;
+
+    const getLoaders = function() {
+        if (!parent) return [];
+        const out = [];
+        for (const p of parent.querySelectorAll('faceplate-partial')) {
+            // Partials inside a post (lazy bits of the card) aren't loaders.
+            if (p.closest('article, shreddit-post, shreddit-ad-post')) continue;
+            if (!p.querySelector('shreddit-post')) out.push(p);
+        }
+        return out;
+    };
+
+    const showEndNotice = function(show) {
+        if (!show) {
+            if (endNotice) endNotice.classList.remove('rmc-show');
+            return;
+        }
+        if (!endNotice) {
+            endNotice = document.createElement('div');
+            endNotice.id = 'rmc-feed-end';
+            endNotice.setAttribute('role', 'status');
+            endNotice.textContent = "You've reached the end of this feed.";
+        }
+        if (endNotice.previousElementSibling !== parent) parent.after(endNotice);
+        endNotice.classList.add('rmc-show');
+    };
+
+    // Re-trip a loader's lazy-load trigger. faceplate-partial loads when it
+    // intersects the viewport; toggling it out of layout and back makes the
+    // IntersectionObserver report a fresh intersection. As a last resort
+    // (repeated stalls) it's switched to eager loading.
+    const nudgeLoader = function(node, hard) {
+        if (hard && node.getAttribute('loading') === 'lazy') node.setAttribute('loading', 'eager');
+        const prev = node.style.display;
+        node.style.display = 'none';
+        void node.offsetHeight;
+        requestAnimationFrame(() => {
+            node.style.display = prev;
+            requestLayout();
+        });
+    };
+
+    const checkFeedTail = function() {
+        const engaged = document.documentElement.classList.contains('rmc-grid');
+        if (!parent || !parent.isConnected || !engaged || hidden || suppressed) {
+            showEndNotice(false);
+            stall = null;
+            return;
+        }
+        const nearBottom = parent.getBoundingClientRect().bottom - window.innerHeight < window.innerHeight * 1.5;
+        const loaders = getLoaders();
+        const now = performance.now();
+        if (loaders.length) {
+            lastLoaderSeen = now;
+            showEndNotice(false);
+            if (!nearBottom) { stall = null; return; }
+            const loader = loaders[loaders.length - 1];
+            if (!stall || stall.size !== postMap.size || stall.loader !== loader) {
+                // New posts arrived (or a new loader took over): not stuck.
+                stall = { since: now, size: postMap.size, nudges: stall && stall.loader === loader ? stall.nudges : 0, loader };
+                return;
+            }
+            if (now - stall.since >= STALL_MS) {
+                stall.nudges++;
+                stall.since = now;
+                nudgeLoader(loader, stall.nudges > 2);
+            }
+            return;
+        }
+        stall = null;
+        // No loader left. Reddit replaces the loader with the next page plus a
+        // fresh loader, so a brief gap is normal; only a lasting one at the
+        // bottom of the feed is the real end.
+        if (!lastLoaderSeen) lastLoaderSeen = now;
+        showEndNotice(nearBottom && postMap.size > 0 && now - lastLoaderSeen >= END_GRACE_MS);
     };
 
     let pruneTimer = null;
@@ -1113,18 +1270,45 @@
         }
         return out;
     };
+    // Usually the swap is one replaceWith (one record), but an insertBefore +
+    // remove pair arrives as two records. An unpaired spacer used to sit in
+    // normal flow at the top of the feed with the height of its cards stacked
+    // in one column, while those cards' slots were released — a column-sized
+    // void and, past the grid, blank scroll space. So spacers and removals
+    // left unmatched within one callback are paired up per container, in
+    // order.
     const onFeedMutations = function(records) {
+        let strayKeys = null, strayHolders = null;
         for (const m of records) {
-            if (!m.addedNodes.length || !m.removedNodes.length) continue;
             let keys = null;
             for (const r of m.removedNodes) {
                 if (r.nodeType !== 1) continue;
                 const k = keysOf(r);
                 if (k.length) keys = keys ? keys.concat(k) : k;
             }
-            if (!keys) continue;
+            let holder = null;
             for (const a of m.addedNodes) {
-                if (isPlaceholder(a)) { a.__rmcKeys = keys; break; }
+                if (isPlaceholder(a) && !(a.__rmcKeys && a.__rmcKeys.length)) { holder = a; break; }
+            }
+            if (keys && holder) { holder.__rmcKeys = keys; continue; }
+            if (keys) {
+                strayKeys = strayKeys || new Map();
+                if (!strayKeys.has(m.target)) strayKeys.set(m.target, []);
+                strayKeys.get(m.target).push(keys);
+            } else if (holder) {
+                strayHolders = strayHolders || new Map();
+                if (!strayHolders.has(m.target)) strayHolders.set(m.target, []);
+                strayHolders.get(m.target).push(holder);
+            }
+        }
+        if (strayKeys && strayHolders) {
+            for (const [target, hs] of strayHolders) {
+                const ks = strayKeys.get(target);
+                if (!ks) continue;
+                for (const h of hs) {
+                    if (!ks.length) break;
+                    if (h.isConnected) h.__rmcKeys = ks.shift();
+                }
             }
         }
         requestLayout();
@@ -1178,14 +1362,18 @@
     });
 
     window.addEventListener('resize', requestLayout);
+    const onScrollEnd = function() {
+        requestLayout();
+        checkFeedTail();
+    };
     if ('onscrollend' in window) {
-        window.addEventListener('scrollend', requestLayout);
+        window.addEventListener('scrollend', onScrollEnd);
     } else {
         // No scrollend (older Safari): debounce scroll into the same signal.
         let scrollIdle = null;
         window.addEventListener('scroll', () => {
             if (scrollIdle) clearTimeout(scrollIdle);
-            scrollIdle = setTimeout(() => { scrollIdle = null; requestLayout(); }, 150);
+            scrollIdle = setTimeout(() => { scrollIdle = null; onScrollEnd(); }, 150);
         }, { passive: true });
     }
     // Returning to the tab, or a page restored from the back/forward cache,
@@ -1353,6 +1541,9 @@
             if (parent && parent.isConnected) priorFeed = parent;
             parent = null;
             disconnectPageObservers();
+            showEndNotice(false);
+            stall = null;
+            lastLoaderSeen = 0;
         }
         if (!parent || !parent.isConnected) {
             parent = null;
@@ -1487,6 +1678,7 @@
             if (parent.querySelector('article:not([data-rmc-key]) shreddit-post, shreddit-ad-post:not([data-rmc-key])')) {
                 requestLayout();
             }
+            checkFeedTail();
         } else if (!cleanup && !isMixedFeed() && !isTooNarrow()) {
             // Stood down earlier, but the grid would fit now.
             requestLayout();
