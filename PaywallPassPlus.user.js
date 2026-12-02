@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            PaywallPassPlus
 // @name:de         PaywallPassPlus
-// @version         0.2.6
+// @version         0.2.7
 // @description     redirect to archive.is
 // @description:de  Weiterleitung zu archive.is
 // @icon            https://upload.wikimedia.org/wikipedia/commons/thumb/b/b1/Hybrid_Access_logo_alternative.svg/250px-Hybrid_Access_logo_alternative.svg.png
@@ -99,7 +99,7 @@
     } catch (err) {}
   }
 
-  const badHostTtlMs = 24 * 60 * 60 * 1000
+  const badHostTtlMs = 60 * 60 * 1000
 
   async function getBadHosts () {
     const bad = await gmGet('badHosts', {})
@@ -394,29 +394,35 @@
       return
     }
 
-    showSpinner(workingHostname)
+    goToMirror(url, workingHostname)
+  }
 
-    // /newest/ jumps straight to the latest snapshot. If none exists yet,
-    // the archive page offers to capture it (handled by the `archive.` site
-    // entry below). replace() keeps the paywalled page out of history so the
-    // Back button doesn't bounce you straight back into the redirect.
-    const redirectUrl = `https://${workingHostname}/newest/${url}`
-
+  // /newest/ jumps straight to the latest snapshot. If none exists yet, the
+  // archive page offers to capture it (handled by the `archive.` site entry
+  // below). replace() keeps the paywalled page out of history so the Back
+  // button doesn't bounce you straight back into the redirect.
+  async function goToMirror (url, hostname) {
     // Watchdog: if we're still on this page after a while, the mirror isn't
-    // answering (archive.today tarpits some networks, e.g. iCloud Private
-    // Relay). Stop spinning and offer the other mirrors instead.
-    window.setTimeout(() => {
+    // answering. Quietly mark it bad and move on to the next one.
+    window.setTimeout(async () => {
       if (document.visibilityState === 'hidden') return
-      clearCachedArchiveHostname()
       window.stop()
-      showMirrorLinks(url, `${workingHostname} isn't responding. Try another mirror:`)
-    }, 12000)
+      clearCachedArchiveHostname()
+      await markBadHost(hostname)
+      const badHosts = await getBadHosts()
+      const next = hostnames.find(h => !badHosts.includes(h))
+      if (next) {
+        goToMirror(url, next)
+      } else {
+        showMirrorLinks(url, 'No archive.today mirror is responding. Try:')
+      }
+    }, 10000)
 
     // Let the archive page know what we were after, in case it gets tarpitted
     // and has to try another mirror (it can't read our URL otherwise).
-    await gmSet('pending', { url, hostname: workingHostname, ts: Date.now() })
+    await gmSet('pending', { url, hostname, ts: Date.now() })
 
-    document.location.replace(redirectUrl)
+    document.location.replace(`https://${hostname}/newest/${url}`)
   }
 
   // Coming back via the Back button can restore this page from the
@@ -445,7 +451,6 @@
     const next = hostnames.find(h => h !== here && !badHosts.includes(h))
     if (pending && Date.now() - pending.ts < 5 * 60 * 1000 && next) {
       await gmSet('pending', { url: pending.url, hostname: next, ts: Date.now() })
-      showSpinner(`${here} is stalling - trying ${next}`)
       document.location.replace(`https://${next}/newest/${pending.url}`)
     } else {
       showSpinner('')
