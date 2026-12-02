@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            PaywallPassPlus
 // @name:de         PaywallPassPlus
-// @version         0.2.1
+// @version         0.2.6
 // @description     redirect to archive.is
 // @description:de  Weiterleitung zu archive.is
 // @icon            https://upload.wikimedia.org/wikipedia/commons/thumb/b/b1/Hybrid_Access_logo_alternative.svg/250px-Hybrid_Access_logo_alternative.svg.png
@@ -10,8 +10,6 @@
 
 // @match           https://www.bazonline.ch/*
 // @match           https://www.nzz.ch/*
-
-
 // @match           https://www.abendblatt.de/*
 // @match           https://rp-online.de/*
 // @match           https://ga.de/*
@@ -29,12 +27,11 @@
 // @match           https://www.sueddeutsche.de/*
 // @match           https://sz-magazin.sueddeutsche.de/*
 // @match           https://www.tagesspiegel.de/*
-
+// @match           https://www.theverge.com/*
+// @match           https://theverge.com/*
 // @match           https://www.zerohedge.com/*
 // @match           https://nytimes.com/*
 // @match           https://www.nytimes.com/*
-
-
 // @match           https://archive.today/*
 // @match           https://archive.ph/*
 // @match           https://archive.is/*
@@ -44,6 +41,8 @@
 // @match           https://archive.vn/*
 // @grant           GM.registerMenuCommand
 // @grant           GM.xmlHttpRequest
+// @grant           GM.getValue
+// @grant           GM.setValue
 // @connect         archive.today
 // @connect         archive.ph
 // @connect         archive.is
@@ -64,17 +63,65 @@
 
   const scriptName = 'PaywallPassPlus'
 
+  // Preference order. archive.is goes last: it serves some browsers (seen in
+  // Safari) an endless "spinner" tarpit page instead of the snapshot, while
+  // archive.ph / archive.li serve the same snapshot fine.
   const hostnames = [
-    'archive.is',
     'archive.ph',
-    'archive.today',
-    'archive.fo',
     'archive.li',
+    'archive.today',
     'archive.md',
-    'archive.vn'
+    'archive.fo',
+    'archive.vn',
+    'archive.is'
   ]
   const archiveHostCacheKey = 'paywall_bypass_archive_host'
   const archiveHostCacheTtlMs = 10 * 60 * 1000
+
+  // Cross-site storage (GM storage is shared by every page this script runs
+  // on), used to hand the target URL from the news site to the archive page
+  // and to remember mirrors that tarpit this browser.
+  async function gmGet (key, fallback) {
+    try {
+      if (typeof GM !== 'undefined' && typeof GM.getValue === 'function') {
+        const v = await GM.getValue(key)
+        return v === undefined || v === null ? fallback : JSON.parse(v)
+      }
+    } catch (err) {}
+    return fallback
+  }
+
+  async function gmSet (key, value) {
+    try {
+      if (typeof GM !== 'undefined' && typeof GM.setValue === 'function') {
+        await GM.setValue(key, JSON.stringify(value))
+      }
+    } catch (err) {}
+  }
+
+  const badHostTtlMs = 24 * 60 * 60 * 1000
+
+  async function getBadHosts () {
+    const bad = await gmGet('badHosts', {})
+    const now = Date.now()
+    return Object.keys(bad).filter(h => now - bad[h] < badHostTtlMs)
+  }
+
+  async function markBadHost (hostname) {
+    const bad = await gmGet('badHosts', {})
+    bad[hostname] = Date.now()
+    await gmSet('badHosts', bad)
+  }
+
+  // archive.today's tarpit: a blank page holding only a spinning GIF (and a
+  // script that rewrites the address to "/"). It never goes anywhere.
+  function isTarpitPage (doc) {
+    const body = doc.body
+    if (!body || doc.querySelector('#HEADER, form, a, iframe')) return false
+    if ((body.innerText || '').trim() !== '') return false
+    const imgs = body.querySelectorAll('img')
+    return imgs.length === 1 && (imgs[0].getAttribute('src') || '').startsWith('data:image/')
+  }
 
   function sleep (t) {
     return new Promise(resolve => setTimeout(resolve, t))
@@ -122,27 +169,54 @@
     }
   }
 
-  function checkAvailability (hostname) {
-    return new Promise(function (resolve, reject) {
+  // Resolves to 'up', 'down' or 'unknown' and never hangs.
+  // 'unknown' means the userscript manager itself couldn't run the request
+  // (API missing, threw, or never called back - seen in some Safari managers),
+  // in which case we just let the browser try the host directly.
+  function checkAvailability (hostname, timeoutMs = 4000) {
+    return new Promise(function (resolve) {
+      let settled = false
+      const finish = (result, detail) => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timer)
+        console.debug(`${scriptName}: ${hostname} -> ${result}`, detail ?? '')
+        resolve(result)
+      }
+      const timer = window.setTimeout(() => finish('unknown', 'no callback'), timeoutMs)
+
       const onResponse = function (response) {
         const status = response && typeof response.status === 'number' ? response.status : 0
         if ((status >= 200 && status <= 400) || status === 429) {
-          resolve(response)
+          finish('up', status)
         } else {
-          reject(new Error('HOST_UNAVAILABLE'))
+          finish('down', status)
         }
       }
-      GM.xmlHttpRequest({
-        url: `https://${hostname}/`,
-        method: 'GET',
-        timeout: 5000,
-        headers: {
-          Range: 'bytes=0-63'
-        },
-        onload: onResponse,
-        ontimeout: onResponse,
-        onerror: onResponse
-      })
+
+      try {
+        if (typeof GM === 'undefined' || typeof GM.xmlHttpRequest !== 'function') {
+          finish('unknown', 'GM.xmlHttpRequest unavailable')
+          return
+        }
+        const ret = GM.xmlHttpRequest({
+          url: `https://${hostname}/`,
+          method: 'GET',
+          timeout: timeoutMs - 500,
+          headers: {
+            Range: 'bytes=0-63'
+          },
+          onload: onResponse,
+          ontimeout: onResponse,
+          onerror: onResponse
+        })
+        // Some managers return a promise instead of (or as well as) using callbacks
+        if (ret && typeof ret.then === 'function') {
+          ret.then(r => { if (r && typeof r.status === 'number') onResponse(r) }, () => {})
+        }
+      } catch (err) {
+        finish('unknown', err)
+      }
     })
   }
 
@@ -208,6 +282,40 @@
     document.querySelector('#check_host_spinner .spinner-element').style.display = 'block'
   }
 
+  function removeSpinner () {
+    const div = document.getElementById('check_host_spinner')
+    if (div) div.remove()
+  }
+
+  // Replaces the spinner with something the user can act on, so the page
+  // never sits there spinning with no way out.
+  function showMirrorLinks (url, intro) {
+    showSpinner('')
+    stopSpinner()
+    const div = document.getElementById('check_host_spinner')
+    const text = document.getElementById('check_host_text')
+    div.style.height = 'auto'
+    div.style.padding = '6px 10px'
+    div.style.maxWidth = '90vw'
+    div.style.fontFamily = 'system-ui, sans-serif'
+    div.style.fontSize = '14px'
+    text.textContent = ''
+    text.appendChild(document.createTextNode(intro + ' '))
+    hostnames.forEach((hostname, i) => {
+      const a = text.appendChild(document.createElement('a'))
+      a.href = `https://${hostname}/newest/${url}`
+      a.textContent = hostname
+      a.style.color = '#0645ad'
+      a.style.marginRight = '0.6em'
+      a.addEventListener('click', () => setCachedArchiveHostname(hostname))
+    })
+    const close = text.appendChild(document.createElement('a'))
+    close.href = '#'
+    close.textContent = '\u2715 stay here'
+    close.style.color = '#900'
+    close.addEventListener('click', ev => { ev.preventDefault(); removeSpinner() })
+  }
+
   function stopSpinner () {
     const e = document.querySelector('#check_host_spinner .spinner-element')
     if (e) {
@@ -254,59 +362,101 @@
     return hostname === siteHostname || hostname.endsWith(`.${siteHostname}`)
   }
 
-  async function archivePage (url) {
-    window.setTimeout(() => showSpinner('archive'), 0)
+  // Probe all mirrors at once instead of one after another, so a slow or
+  // dead mirror can't hold the page hostage. Preference order wins among the
+  // ones that answer in time.
+  async function findArchiveHostname () {
+    const badHosts = await getBadHosts()
+    const candidates = hostnames.filter(h => !badHosts.includes(h))
+    if (candidates.length === 0) return null
 
-    // Check which hostname of archive is currently available
-    let workingHostname = null
     const cachedHostname = getCachedArchiveHostname()
-    const hostnamesToCheck = cachedHostname
-      ? [cachedHostname, ...hostnames.filter(hostname => hostname !== cachedHostname)]
-      : hostnames
+    if (cachedHostname && candidates.includes(cachedHostname)) return cachedHostname
 
-    for (const hostname of hostnamesToCheck) {
-      try {
-        window.setTimeout(() => showSpinner(hostname), 0)
-        await checkAvailability(hostname)
-        workingHostname = hostname
-        setCachedArchiveHostname(hostname)
-        break
-      } catch (err) {
-        if (err && 'message' in err && err.message === 'HOST_UNAVAILABLE') {
-          if (hostname === cachedHostname) {
-            clearCachedArchiveHostname()
-          }
-          console.debug(`${hostname} is NOT available`)
-        } else {
-          throw err
-        }
-      }
+    const results = await Promise.all(candidates.map(h => checkAvailability(h, 4000)))
+    const up = candidates.find((h, i) => results[i] === 'up')
+    if (up) {
+      setCachedArchiveHostname(up)
+      return up
     }
-
-    if (workingHostname) {
-      const redirectUrl = `https://${workingHostname}/submit/?url=${encodeURIComponent(url)}`
-      
-      // push current url to document history
-      document.location.assign(url)
-      // wait that the url is pushed to history
-      setTimeout(() => {
-        document.location.assign(redirectUrl)
-      }, 100)
-      
-     document.location.href = redirectUrl
-    } else {
-      window.setTimeout(() => {
-        showSpinner(`<a href="https://archive.today/submit/?url=${encodeURIComponent(url)}">Try archive.today</a>`)
-        stopSpinner()
-      }, 200)
-      window.alert(scriptName +
-        '\n\nSorry, all of the archive.today domains seem to be down.\n\nChecked:\n' +
-        hostnames.join('\n') +
-        '\n\nIf you are using a Cloudflare DNS, try to switch to another DNS provider or use a VPN. Currently Cloudflare can\'t reliably resolve archive.today.')
-    }
+    // Couldn't probe (userscript manager quirk) - let the browser try
+    if (results.includes('unknown')) return candidates[0]
+    return null
   }
 
-  GM.registerMenuCommand(scriptName + ' - Archive.today page', () => archivePage(document.location.href))
+  async function archivePage (url) {
+    showSpinner('archive')
+
+    const workingHostname = await findArchiveHostname()
+
+    if (!workingHostname) {
+      showMirrorLinks(url, 'All archive.today mirrors look down (Cloudflare DNS / iCloud Private Relay can cause this). Try:')
+      return
+    }
+
+    showSpinner(workingHostname)
+
+    // /newest/ jumps straight to the latest snapshot. If none exists yet,
+    // the archive page offers to capture it (handled by the `archive.` site
+    // entry below). replace() keeps the paywalled page out of history so the
+    // Back button doesn't bounce you straight back into the redirect.
+    const redirectUrl = `https://${workingHostname}/newest/${url}`
+
+    // Watchdog: if we're still on this page after a while, the mirror isn't
+    // answering (archive.today tarpits some networks, e.g. iCloud Private
+    // Relay). Stop spinning and offer the other mirrors instead.
+    window.setTimeout(() => {
+      if (document.visibilityState === 'hidden') return
+      clearCachedArchiveHostname()
+      window.stop()
+      showMirrorLinks(url, `${workingHostname} isn't responding. Try another mirror:`)
+    }, 12000)
+
+    // Let the archive page know what we were after, in case it gets tarpitted
+    // and has to try another mirror (it can't read our URL otherwise).
+    await gmSet('pending', { url, hostname: workingHostname, ts: Date.now() })
+
+    document.location.replace(redirectUrl)
+  }
+
+  // Coming back via the Back button can restore this page from the
+  // back/forward cache with the spinner still on it.
+  window.addEventListener('pageshow', ev => {
+    if (ev.persisted) removeSpinner()
+  })
+
+  // Not every userscript manager implements registerMenuCommand (e.g. the
+  // Safari "Userscripts" app). Calling it unguarded throws and kills the
+  // whole script before main() ever runs.
+  if (typeof GM !== 'undefined' && typeof GM.registerMenuCommand === 'function') {
+    GM.registerMenuCommand(scriptName + ' - Archive.today page', () => archivePage(document.location.href))
+  }
+
+  // On an archive mirror that served the tarpit: remember it as bad and move
+  // on to the next mirror with the same article.
+  async function escapeTarpit () {
+    if (!hostnameMatches(document.location.hostname, 'archive.') || !isTarpitPage(document)) {
+      return false
+    }
+    const here = document.location.hostname
+    await markBadHost(here)
+    const pending = await gmGet('pending', null)
+    const badHosts = await getBadHosts()
+    const next = hostnames.find(h => h !== here && !badHosts.includes(h))
+    if (pending && Date.now() - pending.ts < 5 * 60 * 1000 && next) {
+      await gmSet('pending', { url: pending.url, hostname: next, ts: Date.now() })
+      showSpinner(`${here} is stalling - trying ${next}`)
+      document.location.replace(`https://${next}/newest/${pending.url}`)
+    } else {
+      showSpinner('')
+      stopSpinner()
+      document.getElementById('check_host_text').innerHTML =
+        `${here} is stalling in this browser. Try <a href="https://archive.ph/">archive.ph</a> or <a href="https://archive.li/">archive.li</a>.`
+    }
+    return true
+  }
+
+  if (await escapeTarpit()) return
 
   let running = false
   let checking = false
@@ -519,23 +669,80 @@
           }
         },
         {
+          hostname: 'theverge.com',
+          check: (doc) => {
+            // Article URLs carry a numeric story id, e.g.
+            // /news/812345/some-slug or /2024/5/1/24146123/some-slug.
+            // Section/front pages (/, /tech, /reviews) don't, so they are left alone.
+            return doc.location.hostname.endsWith('theverge.com') &&
+              /\/\d{5,}(\/|$)/.test(doc.location.pathname)
+          }
+        },
+        {
           hostname: 'nytimes.com',
           check: (doc) => {
             return doc.querySelectorAll('#gateway-content iframe').length === 1
           }
         },
         {
+          // /newest/<url> redirects to the latest snapshot when one exists.
+          // Still being on /newest/ once the page has loaded means there is
+          // no snapshot yet, so start a capture instead.
           hostname: 'archive.',
           check: (doc) => {
-            return doc.querySelector('form#submiturl [type=submit]')
+            if (!/^\/newest\/https?:\/\//.test(doc.location.pathname)) return false
+            // Leave the CAPTCHA page alone; once solved, archive reloads the
+            // page and this runs again.
+            if (doc.querySelector('#g-recaptcha, .g-recaptcha, iframe[src*="recaptcha"]')) return false
+            // Some mirrors serve the snapshot itself at /newest/ without
+            // redirecting - that's a hit, not a miss.
+            if (doc.querySelector('#CONTENT, #SOLID, #HEADER form input[name="q"]')) return false
+            return true
+          },
+          action: (doc, win) => {
+            const target = doc.location.href.slice(
+              doc.location.href.indexOf('/newest/') + '/newest/'.length
+            )
+            // Only auto-submit once per URL per tab, to avoid loops
+            const key = `${scriptName}:submitted:${target}`
+            try {
+              if (win.sessionStorage.getItem(key)) return
+              win.sessionStorage.setItem(key, '1')
+            } catch (err) {}
+            showSpinner('No snapshot yet - archiving')
+            // ?run=1 makes archive.today start the capture right away
+            doc.location.replace(`https://${doc.location.hostname}/?run=1&url=${encodeURIComponent(target)}`)
+          }
+        },
+        {
+          // Fallback: if the home page shows the submit form with ?url=,
+          // fill it in and submit.
+          hostname: 'archive.',
+          check: (doc) => {
+            return doc.location.search.includes('url=') &&
+              doc.querySelector('form#submiturl [type=submit]')
           },
           action: (doc) => {
-            const inputField = doc.querySelector('form#submiturl input#url')
-            const submitButton = doc.querySelector('form#submiturl [type=submit]')
-            const m = doc.location.search.match(/url=([^&]+)/)
-            if (submitButton && inputField && m) {
-              inputField.value = decodeURIComponent(m[1])
-              submitButton.click()
+            const m = doc.location.search.match(/[?&]url=([^&]+)/)
+            if (!m) return
+            const target = decodeURIComponent(m[1])
+            const startHref = doc.location.href
+            const submit = () => {
+              // archive.today already moved on by itself (run=1 worked)
+              if (doc.location.href !== startHref) return
+              const inputField = doc.querySelector('form#submiturl input#url')
+              const submitButton = doc.querySelector('form#submiturl [type=submit]')
+              if (submitButton && inputField) {
+                inputField.value = target
+                submitButton.click()
+              }
+            }
+            // With ?run=1 archive.today should start the capture on its own;
+            // only click submit ourselves if it hasn't after a few seconds.
+            if (/[?&]run=1/.test(doc.location.search)) {
+              window.setTimeout(submit, 3000)
+            } else {
+              submit()
             }
           }
         },
