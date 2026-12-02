@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Multi Column
 // @namespace    https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
-// @version      0.3.31
+// @version      0.3.32
 // @description  Multi column layout for reddit redesign (with SPA nav support)
 // @author       Can Altıparmak
 // @homepageURL  https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
@@ -9,10 +9,21 @@
 // @match        https://new.reddit.com/*
 // @grant        none
 // @run-at       document-start
-// @downloadURL https://update.greasyfork.org/scripts/371490/Reddit%20Multi%20Column.user.js
-// @updateURL https://update.greasyfork.org/scripts/371490/Reddit%20Multi%20Column.meta.js
+// @downloadURL  https://raw.githubusercontent.com/heyflorin/Userscripts/refs/heads/main/Reddit%20Multi%20Column.user.js
+// @updateURL    https://raw.githubusercontent.com/heyflorin/Userscripts/refs/heads/main/Reddit%20Multi%20Column.user.js
 // ==/UserScript==
 /* jshint esversion: 6 */
+
+// --- 0.3.32 ------------------------------------------------------------------
+// Diagnostics. When the grid doesn't appear there was no way to tell whether
+// the script ran at all or why it stood down. It now logs each state change
+// to the console ("[Reddit Multi Column] ...") and mirrors it on
+// <html data-rmc-status="...">, readable from DevTools in any userscript
+// sandbox: engaged (column count), stood down (compact view / mixed feed /
+// too narrow, with the measured width), or no feed found (with counts of the
+// elements the feed search looks for). Update URLs now point at this repo
+// instead of the upstream Greasy Fork script (0.2.8).
+// -----------------------------------------------------------------------------
 
 // --- 0.3.31 ------------------------------------------------------------------
 // 1. FIRST POSTS ON A SUBREDDIT WEREN'T CLICKABLE. Since 0.3.30 each
@@ -415,6 +426,16 @@
     let rmcKeyCounter = 0;
     let lastColWidth = 0;
 
+    // --- Diagnostics ---------------------------------------------------------
+    const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.32';
+    let lastStatus = '';
+    const report = function(status) {
+        if (status === lastStatus) return;
+        lastStatus = status;
+        try { document.documentElement.dataset.rmcStatus = status; } catch (e) { /* <html> not there yet */ }
+        console.info('[Reddit Multi Column ' + VERSION + '] ' + status);
+    };
+
     const cardIcon = () => document?.querySelector('shreddit-sort-dropdown[header-text="View"]')?.shadowRoot?.querySelector('svg');
     // Card view means masonry stays on; anything else (compact/classic) means
     // clean up. Reddit renamed these icons ("view-card-outline" became "card",
@@ -816,6 +837,15 @@
         if (!parent || !parent.isConnected) return;
         syncLayoutSwitch();
         if (cleanup || isMixedFeed() || isTooNarrow()) {
+            if (cleanup) {
+                const icon = cardIcon();
+                report('stood down: compact/classic view selected (View icon "' + (icon && icon.getAttribute('icon-name')) + '") - switch View to Card');
+            } else if (isMixedFeed()) {
+                report('stood down: mixed feed (' + location.pathname + ') - comments and posts are interleaved here');
+            } else {
+                const w = gridWidth();
+                report('stood down: too narrow - ' + w + 'px fits ' + columnCountFor(w) + ' column(s), need ' + MIN_COLUMNS + ' (' + (MIN_COLUMNS * (MIN_WIDTH + GAP) + GAP) + 'px)');
+            }
             // Standing down a feed we were actively gridding (non-empty
             // postMap) because the path is now a post-detail page can only
             // mean it's the previous feed lingering through the SPA swap —
@@ -846,6 +876,7 @@
         const widthChanged = Math.abs(colWidthPx - lastColWidth) > 0.5;
         columns = newColumns;
         lastColWidth = colWidthPx;
+        report('engaged: ' + columns + ' columns');
 
         // One pass to classify the children. Real posts and ads are cards;
         // faceplate-partials are loaders (handled separately); skeleton
@@ -1499,6 +1530,12 @@
             // Search exhausted without a feed to grid: never leave the page
             // veiled (a feed-less page has nothing for engageFeed to reveal).
             hideVeil();
+            if (!isPostDetail()) {
+                report('no feed found on ' + location.pathname + ' (shreddit-feed: ' +
+                    document.querySelectorAll('shreddit-feed').length + ', article: ' +
+                    document.querySelectorAll('article').length + ', shreddit-post: ' +
+                    document.querySelectorAll('shreddit-post').length + ')');
+            }
         }
     };
 
@@ -1704,6 +1741,7 @@
     };
 
     const boot = function() {
+        report('running on ' + location.pathname);
         injectResetStyles();
         if (columnCountFor(window.innerWidth) >= MIN_COLUMNS) showVeil();
         patchHistory();
