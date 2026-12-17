@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Multi Column
 // @namespace    https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
-// @version      0.3.32
+// @version      0.3.33
 // @description  Multi column layout for reddit redesign (with SPA nav support)
 // @author       Can Altıparmak
 // @homepageURL  https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
@@ -13,6 +13,16 @@
 // @updateURL    https://raw.githubusercontent.com/heyflorin/Userscripts/refs/heads/main/Reddit%20Multi%20Column.user.js
 // ==/UserScript==
 /* jshint esversion: 6 */
+
+// --- 0.3.33 ------------------------------------------------------------------
+// Works with the Reddit Heat Pills script's "Sort by heat" option. That script
+// marks each card with data-rhp-order (its place within its page of the feed)
+// and fires an 'rhp:order' event on document. Cards that carry the mark trade
+// grid slots (column and sequence) among the cards of the same page, so each
+// page is re-ordered in place and the span of every <faceplate-batch> - what
+// Reddit's virtualizer goes by - stays where it was. Cards without the mark,
+// and feeds where Heat Pills isn't running, are laid out exactly as before.
+// -----------------------------------------------------------------------------
 
 // --- 0.3.32 ------------------------------------------------------------------
 // Diagnostics. When the grid doesn't appear there was no way to tell whether
@@ -944,6 +954,43 @@
         }
         if (nextPrune !== Infinity) schedulePrune(nextPrune - now);
 
+        // Heat Pills order (see 0.3.33): within each page of the feed, cards
+        // marked data-rhp-order trade slots so they appear in that order.
+        const orderGroups = new Map();
+        for (const it of items) {
+            if (!it.isCard || !postMap.has(it.key)) continue;
+            const rank = it.node.getAttribute('data-rhp-order');
+            if (rank === null) continue;
+            const page = it.node.parentElement;
+            if (!orderGroups.has(page)) orderGroups.set(page, []);
+            orderGroups.get(page).push({ key: it.key, rank: Number(rank) });
+        }
+        if (orderGroups.size && !columnsChanged) {
+            const seq = Array.from(postMap.keys());
+            const index = new Map(seq.map((k, i) => [k, i]));
+            const next = seq.slice();
+            const cols = new Map();
+            let moved = false;
+            for (const group of orderGroups.values()) {
+                const slots = group.map(g => index.get(g.key)).sort((a, b) => a - b);
+                group.sort((a, b) => a.rank - b.rank);
+                group.forEach((g, j) => {
+                    if (next[slots[j]] !== g.key) moved = true;
+                    next[slots[j]] = g.key;
+                    cols.set(g.key, postMap.get(seq[slots[j]]).col);
+                });
+            }
+            if (moved) {
+                const old = postMap;
+                postMap = new Map();
+                for (const k of next) {
+                    const p = old.get(k);
+                    if (cols.has(k)) p.col = cols.get(k);
+                    postMap.set(k, p);
+                }
+            }
+        }
+
         // Sticky columns: only (re)assign a column to a card that doesn't have a
         // valid one. A column-count change invalidates all of them (true reflow,
         // resize only); otherwise existing cards keep their column so scrolling
@@ -1393,6 +1440,7 @@
     });
 
     window.addEventListener('resize', requestLayout);
+    document.addEventListener('rhp:order', requestLayout);
     const onScrollEnd = function() {
         requestLayout();
         checkFeedTail();
