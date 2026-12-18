@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.19
+// @version      0.4.20
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -596,6 +596,7 @@ button[${MARK}]:hover,
     // once you scroll; if the row scrolled away after all, the fallback pins
     // it with position: fixed and a same-sized placeholder.
     let stickMode = 'css', stickEl = null, stickDelta = null, stickChecks = 0, stickShown = false, stickBg = '';
+    let triedClip = false;
     let stuck = false, stickHolder = null, stickTop = Infinity, stickHeader = 0, stickRaf = 0;
     const COVER = 12;   // background painted this far above the row, under the header: no see-through gap
     function stickAncestor() {
@@ -608,24 +609,82 @@ button[${MARK}]:hover,
     function clearCssSticky() {
         if (stickEl) for (const k of ['position', 'top', 'z-index']) stickEl.style.removeProperty(k);
         if (stickMode === 'css') decorate(false);
+        unclip();
+        triedClip = false;
         stickEl = null;
         stickDelta = null;
         stickShown = false;
     }
+    // Reddit's top bar: the fixed / sticky element across the top of the
+    // window. Not simply the first <header> in the page (on some layouts that
+    // is something else, further down). Its height is read as laid out, not as
+    // drawn, so a header that slides away while scrolling does not move the row.
+    let headerEl = null;
+    function pageHeader() {
+        if (headerEl && headerEl.isConnected) return headerEl;
+        headerEl = null;
+        const pinned = (el) => {
+            for (let n = el; n && n !== document.body && n.nodeType === 1; n = n.parentElement) {
+                const pos = getComputedStyle(n).position;
+                if (pos !== 'fixed' && pos !== 'sticky') continue;
+                const r = n.getBoundingClientRect();
+                if (r.width >= window.innerWidth * 0.5 && r.top < 8 &&
+                    n.offsetHeight >= 24 && n.offsetHeight < window.innerHeight * 0.35) return n;
+            }
+            return null;
+        };
+        const tries = Array.from(document.querySelectorAll('reddit-header-large, reddit-header-small, shreddit-header, header'));
+        if (document.elementsFromPoint) tries.push(...document.elementsFromPoint(window.innerWidth / 2, 4));
+        for (const el of tries) {
+            if (bar && (bar.contains(el) || el.contains(bar))) continue;
+            const h = pinned(el);
+            if (h && !(bar && h.contains(bar))) { headerEl = h; break; }
+        }
+        return headerEl;
+    }
+    function headerBottom() {
+        const h = pageHeader();
+        if (!h) return 0;
+        return Math.max(0, Math.round((parseFloat(getComputedStyle(h).top) || 0) + h.offsetHeight));
+    }
     function headerZ() {
-        const header = document.querySelector('reddit-header-large, header');
+        const header = pageHeader();
         const hz = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
         return String(Number.isFinite(hz) && hz > 1 ? hz - 1 : 1);
     }
+    // CSS sticky does not work inside an ancestor with overflow: hidden. Such
+    // ancestors are switched to overflow: clip, which clips the same way but
+    // does not capture sticky. Only tried once sticky was seen not to hold.
+    let clipped = [];
+    function unclip() {
+        for (const [n, v, pr] of clipped) { if (v) n.style.setProperty('overflow', v, pr); else n.style.removeProperty('overflow'); }
+        clipped = [];
+    }
+    function clipAncestors() {
+        const css = window.CSS;   // (CSS is this script's own style text)
+        if (!stickEl || !(css && css.supports && css.supports('overflow', 'clip'))) return false;
+        let any = false;
+        for (let n = stickEl.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+            const cs = getComputedStyle(n);
+            const x = cs.overflowX, y = cs.overflowY;
+            if (x !== 'hidden' && y !== 'hidden') continue;
+            if ((x !== 'hidden' && x !== 'visible' && x !== 'clip') || (y !== 'hidden' && y !== 'visible' && y !== 'clip')) continue;
+            if (n.scrollTop || n.scrollLeft) continue;
+            clipped.push([n, n.style.getPropertyValue('overflow'), n.style.getPropertyPriority('overflow')]);
+            n.style.setProperty('overflow', 'clip', 'important');
+            any = true;
+        }
+        return any;
+    }
     function measureSticky() {
         if (!bar || !bar.isConnected) { stickTop = Infinity; return; }
-        const header = document.querySelector('reddit-header-large, header');
-        stickHeader = header ? Math.max(0, Math.round(header.getBoundingClientRect().bottom)) : 0;
+        stickHeader = headerBottom();
+        if (!stickBg) stickBg = pageBackground(bar);
         if (stickMode === 'css') {
             const feed = document.querySelector('shreddit-feed');
             const el = stickAncestor();
             if (!feed || !el) { clearCssSticky(); stickTop = Infinity; return; }
-            if (el !== stickEl) { clearCssSticky(); stickEl = el; stickChecks = 0; stickBg = pageBackground(bar); }
+            if (el !== stickEl) { clearCssSticky(); stickEl = el; stickChecks = 0; }
             const br = bar.getBoundingClientRect();
             if (br.width <= 0) { stickTop = Infinity; return; }
             const fr = feed.getBoundingClientRect();
@@ -722,26 +781,28 @@ button[${MARK}]:hover,
             '--rhp-lc': color, '--rhp-lw': w + 'px', '--rhp-lt': (Math.round(top * 1000) / 1000) + 'px',
             '--rhp-ls': Math.round(ls) + 'px', '--rhp-rs': Math.round(rs) + 'px',
         };
+        if (stickBg) vars['--rhp-bg'] = stickBg;
         for (const k in vars) if (st.getPropertyValue(k) !== vars[k]) st.setProperty(k, vars[k]);
         if (!bar.hasAttribute(LINED)) bar.setAttribute(LINED, '');
     }
     function decorate(on) {
         if (!bar) return;
         if (on) {
-            if (bar.style.getPropertyValue('--rhp-bg') !== stickBg) bar.style.setProperty('--rhp-bg', stickBg);
             if (!bar.hasAttribute(STUCK)) bar.setAttribute(STUCK, '');
-        } else if (bar.hasAttribute(STUCK)) {
-            bar.removeAttribute(STUCK);
-            bar.style.removeProperty('--rhp-bg');
-        }
+        } else if (bar.hasAttribute(STUCK)) bar.removeAttribute(STUCK);
         drawLine();
     }
     // The row's container changed width (sidebar opened / closed): a scripted
     // pin holds pixel sizes, so let it go and pin it again at the new size.
-    let stickWatch = null, stickWatched = null;
+    // Also when the block that sticks changes height (something above the
+    // row inside it appears or collapses): its offset has to be worked out again.
+    let stickWatch = null, stickWatched = [];
     function watchStickParent() {
-        const target = bar && (stickHolder || bar).parentElement;
-        if (target === stickWatched) return;
+        const want = [];
+        const parent = bar && (stickHolder || bar).parentElement;
+        if (parent) want.push(parent);
+        if (stickEl && !want.includes(stickEl)) want.push(stickEl);
+        if (want.length === stickWatched.length && want.every((n, i) => n === stickWatched[i])) return;
         if (!stickWatch && typeof ResizeObserver === 'function') {
             stickWatch = new ResizeObserver(() => {
                 if (stuck) { setStuck(false); measureSticky(); syncSticky(); }
@@ -749,9 +810,9 @@ button[${MARK}]:hover,
             });
         }
         if (!stickWatch) return;
-        if (stickWatched) stickWatch.unobserve(stickWatched);
-        stickWatched = target || null;
-        if (target) stickWatch.observe(target);
+        stickWatch.disconnect();
+        stickWatched = want;
+        for (const n of want) stickWatch.observe(n);
     }
     function pageBackground(el) {
         for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
@@ -766,14 +827,12 @@ button[${MARK}]:hover,
             if (!bar || !bar.isConnected || !control || control.parentElement !== bar) return;
             const r = bar.getBoundingClientRect();
             const cs = getComputedStyle(bar);
-            const header = document.querySelector('reddit-header-large, header');
-            const hz = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
+            const hz = parseInt(headerZ(), 10) + 1;
             stickHolder = document.createElement('div');
             stickHolder.setAttribute('aria-hidden', 'true');
             stickHolder.style.cssText = 'flex: 0 0 auto; box-sizing: border-box; visibility: hidden; pointer-events: none;' +
                 ' width: ' + r.width + 'px; height: ' + r.height + 'px; margin: ' + cs.margin + ';';
             bar.__rhpStyle = bar.getAttribute('style');
-            const bg = pageBackground(bar);
             bar.before(stickHolder);
             const st = bar.style;
             st.setProperty('position', 'fixed', 'important');
@@ -784,7 +843,6 @@ button[${MARK}]:hover,
             st.margin = '0';
             st.boxSizing = 'border-box';
             st.zIndex = String(Number.isFinite(hz) && hz > 1 ? hz - 1 : 1);
-            stickBg = bg;
             stuck = true;
             decorate(true);
         } else {
@@ -809,6 +867,10 @@ button[${MARK}]:hover,
             if (past > 40 && stickChecks < 3) {
                 stickChecks++;
                 if (bar.getBoundingClientRect().top < stickHeader - 8) {
+                    if (!triedClip) {
+                        triedClip = true;
+                        if (clipAncestors()) { stickChecks = 0; return; }   // look again on the next scroll
+                    }
                     clearCssSticky();
                     stickMode = 'fixed';
                     measureSticky();
@@ -838,10 +900,13 @@ button[${MARK}]:hover,
     const UI_CSS = `
 [${FLEXED}] { display: flex !important; flex-direction: column !important; }
 [data-rhp-line] { isolation: isolate; }
-[data-rhp-line]::before, [data-rhp-line]::after { content: ""; position: absolute; pointer-events: none;
-    left: calc(-1 * var(--rhp-l, 0px)); right: calc(-1 * var(--rhp-r, 0px)); }
-[data-rhp-line]::before { z-index: -1; top: -12px; bottom: 0; background: transparent; }
-[data-rhp-stuck]::before { background: var(--rhp-bg, transparent); }
+[data-rhp-line]::before, [data-rhp-line]::after { content: ""; position: absolute; pointer-events: none; }
+/* The row is always opaque (it is the page's own colour), so it can never sit
+   see-through over posts; while stuck the backdrop also reaches both edges
+   and a little up under the header. */
+[data-rhp-line]::before { z-index: -1; top: 0; bottom: 0; left: 0; right: 0; background: var(--rhp-bg, transparent); }
+[data-rhp-stuck]::before { top: -12px; left: calc(-1 * var(--rhp-l, 0px)); right: calc(-1 * var(--rhp-r, 0px)); }
+[data-rhp-line]::after { left: calc(-1 * var(--rhp-l, 0px)); right: calc(-1 * var(--rhp-r, 0px)); }
 [data-rhp-line]::after { top: var(--rhp-lt, auto); height: var(--rhp-lw, 1px);
     background: linear-gradient(var(--rhp-lc), var(--rhp-lc)) left / var(--rhp-ls, 0px) 100% no-repeat,
                 linear-gradient(var(--rhp-lc), var(--rhp-lc)) right / var(--rhp-rs, 0px) 100% no-repeat; }
@@ -855,6 +920,7 @@ button[${MARK}]:hover,
    and placed by script, so it needs no positioned parent. */
 #rhp-control { display: inline-flex; vertical-align: middle; margin-left: 8px;
     font-weight: 600; font-size: 12px; line-height: 16px; }
+#rhp-ownbar { box-sizing: border-box; min-height: 40px; padding: 4px 16px; }
 #rhp-control.rhp-floating { position: fixed; right: 16px; bottom: 16px; z-index: 1000; }
 #rhp-control > button { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
     height: 32px; padding: 0 10px; border-radius: 999px; font: inherit;
@@ -1017,21 +1083,28 @@ button[${MARK}]:hover,
     // about as wide as the feed; narrower wrappers in between are un-pushed.
     const BAR = 'data-rhp-bar', BAR_IN = 'data-rhp-bar-in';
     let bar = null, barKey = null;
-    function findBar(dds) {
-        const first = dds[0], last = dds[dds.length - 1];
-        if (bar && bar.isConnected && barKey === last.parentElement && bar.contains(first)) return bar;
+    let ownBar = null;
+    // Let go of the current row: unpin it and take our marks off it.
+    function resetBar() {
         setStuck(false);
         clearCssSticky();
         stickMode = 'css';
         lineEl = undefined;
         for (const el of document.querySelectorAll('[' + LINED + ']')) {
             el.removeAttribute(LINED);
-            for (const k of ['--rhp-l', '--rhp-r', '--rhp-lc', '--rhp-lw', '--rhp-lt', '--rhp-ls', '--rhp-rs']) el.style.removeProperty(k);
+            for (const k of ['--rhp-l', '--rhp-r', '--rhp-lc', '--rhp-lw', '--rhp-lt', '--rhp-ls', '--rhp-rs', '--rhp-bg']) el.style.removeProperty(k);
         }
+        stickBg = '';
         for (const el of document.querySelectorAll('[' + BAR + '], [' + BAR_IN + ']')) {
             el.removeAttribute(BAR);
             el.removeAttribute(BAR_IN);
         }
+        bar = null;
+    }
+    function findBar(dds) {
+        const first = dds[0], last = dds[dds.length - 1];
+        if (bar && bar.isConnected && barKey === last.parentElement && bar.contains(first)) return bar;
+        resetBar();
         bar = null;
         let el = first.parentElement;
         while (el && !el.contains(last)) el = el.parentElement;
@@ -1081,10 +1154,26 @@ button[${MARK}]:hover,
         if (!document.body) return;
         if (!control) control = buildControl();
         // Not on a single post's page: the sort menu there is for comments.
-        if (onPostPage()) { setStuck(false); clearCssSticky(); control.remove(); return; }
-        const dds = sortDropdowns();
+        if (onPostPage()) {
+            if (ownBar) { if (bar === ownBar) resetBar(); ownBar.remove(); ownBar = null; }
+            setStuck(false); clearCssSticky(); control.remove(); return;
+        }
+        const dds = sortDropdowns().filter(d => d.getClientRects().length > 0);   // shown ones only
         const anchor = dds[dds.length - 1];
-        if (anchor) {
+        const feed = anchor ? null : document.querySelector('shreddit-feed');
+        if (anchor && ownBar) { if (bar === ownBar) resetBar(); ownBar.remove(); ownBar = null; }
+        if (!anchor && feed && document.querySelectorAll('shreddit-post').length >= MIN_POSTS) {
+            // A feed with no sort row of Reddit's (some custom feeds): the
+            // Heat menu gets a row of its own above the posts.
+            if (!ownBar) { ownBar = document.createElement('div'); ownBar.id = 'rhp-ownbar'; ownBar.setAttribute(BAR, ''); }
+            if (ownBar.nextElementSibling !== feed) feed.before(ownBar);
+            if (bar !== ownBar) { resetBar(); ownBar.setAttribute(BAR, ''); bar = ownBar; barKey = ownBar; }
+            if (control.parentElement !== ownBar) ownBar.appendChild(control);
+            control.style.marginRight = '';
+            control.classList.remove('rhp-floating');
+            measureSticky();
+            syncSticky();
+        } else if (anchor) {
             const row = findBar(dds);
             if (row) {
                 if (control.parentElement !== row || row.lastElementChild !== control) row.appendChild(control);
