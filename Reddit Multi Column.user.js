@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Multi Column
 // @namespace    https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
-// @version      0.3.33
+// @version      0.3.43
 // @description  Multi column layout for reddit redesign (with SPA nav support)
 // @author       Can Altıparmak
 // @homepageURL  https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
@@ -13,6 +13,150 @@
 // @updateURL    https://raw.githubusercontent.com/heyflorin/Userscripts/refs/heads/main/Reddit%20Multi%20Column.user.js
 // ==/UserScript==
 /* jshint esversion: 6 */
+
+// --- 0.3.42 ------------------------------------------------------------------
+// Labels still read "card NOT kept" now and then: the removed card is only
+// kept on its placeholder when the swap is recognised, and some are not (a
+// placeholder replaced by another placeholder, a re-used placeholder whose
+// swap arrives as two records). So every card Reddit removes is now ALSO
+// remembered by its key (savedByKey), whatever happens to the placeholder,
+// until the card is seen mounted again or its slot is released. putBack falls
+// back on that.
+// -----------------------------------------------------------------------------
+
+// --- 0.3.41 ------------------------------------------------------------------
+// HEAT ORDER: RANK ON ARRIVAL. Cards were grouped for sorting by the element
+// they sit in, on the assumption that each loaded page has its own container.
+// On the home feed they all sit directly in the feed, so the whole feed was
+// one group and every load re-ranked everything - posts already read turned
+// up again further down. Now cards are grouped by WHEN they arrive: cards
+// that turn up together are one batch, ranked once among themselves below
+// everything already there, and never moved again by later loads.
+//
+// Heat Pills' "Re-rank" button asks for the opposite on purpose: it changes
+// <html data-rhp-merge>, on which every card loaded so far (mounted or not)
+// becomes one batch and is ranked as a whole.
+// -----------------------------------------------------------------------------
+
+// --- 0.3.40 ------------------------------------------------------------------
+// A 0.3.39 label read "card NOT kept; unloaded 2x ... put back 1x": Reddit
+// RE-USES the placeholder element when it unloads the same card again, and a
+// placeholder that already carried keys was not paired a second time, so the
+// second removed card was not kept. Now a re-used placeholder is paired like
+// a new one. And when Reddit unloads a card whose slot is within a screen of
+// the viewport, the swap is undone on the spot (in the same mutation
+// callback, before anything is painted) rather than on the next scroll check.
+// -----------------------------------------------------------------------------
+
+// --- 0.3.39 ------------------------------------------------------------------
+// THE GRID PUTS UNLOADED CARDS BACK ITSELF. The 0.3.38 labels settled it:
+// every stuck placeholder was exactly on its slot ("0,0 off", right size,
+// displayed), had been unloaded once while about a screen out of view, and
+// three nudges did nothing. Reddit simply does not restore these in the grid,
+// and the further down the feed, the more of them there are. So:
+//
+//   - When Reddit swaps a card (or a batch) for a placeholder, the removed
+//     node is kept on the placeholder.
+//   - A light check on scroll (positions come from our own layout, nothing is
+//     measured) swaps the kept node back as soon as its slot comes within a
+//     screen of the viewport - before it can be seen as a gap. Reddit doing
+//     its own restore first is fine: the placeholder is gone by then.
+//   - Nudging is removed. The once-a-second gap check now only measures cards
+//     near the viewport (it measured every loaded card, which grew into
+//     visible lag on a long feed).
+// -----------------------------------------------------------------------------
+
+// --- 0.3.38 ------------------------------------------------------------------
+// UNLOAD / RESTORE LOOPS. A 0.3.37 label read "nudged 5" on one placeholder:
+// the nudge was not sticking deep in the feed, and each failed round showed
+// as a flash. Changes:
+//
+//   - A card Reddit puts back is placed on its slot IMMEDIATELY, inside the
+//     mutation callback, instead of on the next animation frame. Until now a
+//     restored card (and a restored batch) spent a moment unplaced, where
+//     Reddit's virtualizer could measure it far from the viewport and unload
+//     it again, and where it could be painted in the wrong spot.
+//   - Slides are limited to moves of at most half a screen; longer moves fade
+//     in instead. A slide is a transform, and a transform moves the box the
+//     virtualizer measures.
+//   - Nudges are counted per CARD (3 at most), so a card Reddit keeps
+//     unloading cannot flash forever.
+//   - The label is measured BEFORE the nudge (0.3.37 measured during it and
+//     reported a hidden 0x0 box), and says how often the card was unloaded
+//     and under what circumstances the last time.
+// -----------------------------------------------------------------------------
+
+// --- 0.3.37 ------------------------------------------------------------------
+// CALMER CHANGES. Cards used to jump: a new page popped in, and everything
+// below a card that grew (an image finishing loading) or a re-sorted page
+// snapped to its new place, so the eye lost the card it was on. Now:
+//
+//   - a card that moves SLIDES from where it was to where it is going;
+//   - a card that appears (a new page, a card Reddit restored, a card that
+//     was waiting for its heat score) FADES in with a slight rise;
+//   - a card that would have to travel more than a screen fades in at its new
+//     place instead of flying across the page.
+//
+// Kept cheap: the card is put in its final place at once and the motion is a
+// transform / opacity animation on top (Web Animations API), which the
+// browser runs off the main thread and which never touches layout or our
+// style memo. Only cards within MOTION_MARGIN px of the viewport are animated,
+// at most MOTION_MAX per layout; anything else moves instantly as before. No
+// animation on resize or a column-count change (everything moves at once), in
+// a background tab, or when the system asks for reduced motion.
+// -----------------------------------------------------------------------------
+
+// --- 0.3.36 ------------------------------------------------------------------
+// GAPS: CARDS REDDIT UNLOADED AND NEVER RESTORED. The 0.3.35 labels on the live
+// site all read "unloaded": the slot was right, but the placeholder Reddit put
+// there while the card was off-screen was still a placeholder with the slot in
+// full view. Reddit restores a placeholder when it sees it ENTER the viewport;
+// one that is already in view when Reddit looks (or whose entry it missed)
+// gets no second chance. Two fixes:
+//
+//   1. placeBox no longer trusts its memo alone. If Reddit re-writes a
+//      placeholder's inline style our position is gone while the memo still
+//      says "placed", leaving the placeholder in normal flow - nowhere near
+//      its slot, so it never scrolls into view. The inline position is now
+//      re-checked every layout (two property reads, no reflow).
+//   2. A placeholder found sitting in a visible gap (checked about once a
+//      second) is nudged: taken out of layout for two frames and put back, so Reddit
+//      sees it enter the viewport again and restores the card. Up to
+//      NUDGE_MAX times per placeholder.
+//
+// (The nudge was replaced in 0.3.39; the diagnostic labels were removed in
+// 0.3.43.)
+// -----------------------------------------------------------------------------
+
+// --- 0.3.35 ------------------------------------------------------------------
+// A temporary on-page gap diagnostic (dashed labels saying what the grid
+// believed occupied an empty stretch). It found the causes fixed in 0.3.36 -
+// 0.3.42 and was removed in 0.3.43.
+// -----------------------------------------------------------------------------
+
+// --- 0.3.34 ------------------------------------------------------------------
+// RESHUFFLING AND GAPS AS NEW POSTS LOAD, with Heat Pills' "Sort by heat" on.
+// A freshly loaded page was laid out in Reddit's order, re-ordered when its
+// heat scores arrived, and again when subreddit sizes came in; scores of older
+// pages were also recomputed as the feed grew, so cards already on screen
+// could move. Cards moving relative to the viewport make Reddit unload and
+// restore them, which showed up as holes. Now:
+//
+//   - A card's heat is taken ONCE (Heat Pills publishes data-rhp-heat on the
+//     card; <html data-rhp-sort> carries a number that changes only when the
+//     sort settings do). After that the card never moves on account of heat,
+//     whatever loads later.
+//   - Each slot remembers its page, original position and heat, so a page is
+//     ordered as a whole even while some of its cards are unloaded, and an
+//     unloaded card keeps the exact slot it returns to.
+//   - New cards are kept invisible (opacity only, so lazy loading still runs)
+//     until their heat is known - at most HEAT_WAIT_MS - and so appear already
+//     sorted instead of being seen to jump.
+//   - A page whose order changes is re-dealt across the columns shortest-
+//     first, so columns stay balanced.
+//
+// With the sort off, or without Heat Pills, none of this runs.
+// -----------------------------------------------------------------------------
 
 // --- 0.3.33 ------------------------------------------------------------------
 // Works with the Reddit Heat Pills script's "Sort by heat" option. That script
@@ -433,11 +577,25 @@
     let suppressed = false;
 
     let postMap = new Map();
+    let slotSeq = 0, pageSeq = 0;   // original slot order / page ids, for Heat Pills ordering
+    let heatApplied = false;        // a heat order is in place and must be undone when the sort goes off
+    const ARRIVAL_GAP_MS = 1500, ARRIVAL_MAX_MS = 3000;   // what counts as arriving together (0.3.41)
+    let lastArrival = -Infinity, batchOpened = -Infinity;
+    let lastMerge;                  // <html data-rhp-merge> as last seen
+    let lastHeatEpoch = null;       // <html data-rhp-sort> value the stored heats belong to
+    let heatTimer = 0;
+    const MOTION_MAX = 24, MOTION_MARGIN = 200;   // see 0.3.37
+    const SLIDE_MS = 240, FADE_IN_MS = 200;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let seenCards = new WeakSet();  // card nodes that have been placed at least once
+    const HEAT_WAIT_MS = 2500;      // how long a new card may stay hidden waiting for its heat
     let rmcKeyCounter = 0;
     let lastColWidth = 0;
+    const savedByKey = new Map();   // key -> card node Reddit removed and has not put back (0.3.42)
+    let lastParentPageTop = 0;   // the feed's top in page coordinates, as of the last layout
 
     // --- Diagnostics ---------------------------------------------------------
-    const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.32';
+    const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.43';
     let lastStatus = '';
     const report = function(status) {
         if (status === lastStatus) return;
@@ -879,6 +1037,11 @@
         if (parent.style.position !== "relative") parent.style.position = "relative";
 
         const containerWidth = parent.clientWidth;
+        // For motion (0.3.37): where the viewport is, in feed coordinates. Read
+        // here, next to the width read, so it costs no extra reflow.
+        const viewTop = -parent.getBoundingClientRect().top;
+        const viewBottom = viewTop + window.innerHeight;
+        lastParentPageTop = -viewTop + window.scrollY;
         const newColumns = columnCountFor(containerWidth);
         const colWidthPx = (containerWidth - GAP * (newColumns + 1)) / newColumns;
 
@@ -924,6 +1087,25 @@
             items.push({ node, isPartial, isCard, key });
         }
 
+        // Heat Pills sort state. Its value changes when the sort settings do,
+        // which is the only time stored heats are thrown away.
+        const heatEpoch = document.documentElement.getAttribute('data-rhp-sort');
+        const heatSort = heatEpoch !== null;
+        if (heatEpoch !== lastHeatEpoch) {
+            lastHeatEpoch = heatEpoch;
+            for (const p of postMap.values()) p.heat = undefined;
+        }
+        // "Re-rank" in Heat Pills: everything loaded so far becomes one batch.
+        const merge = document.documentElement.getAttribute('data-rhp-merge');
+        if (merge !== lastMerge) {
+            if (lastMerge !== undefined && merge !== null) {
+                const id = ++pageSeq;
+                for (const p of postMap.values()) p.page = id;
+                lastArrival = -Infinity;
+            }
+            lastMerge = merge;
+        }
+
         // Seed new cards / refresh measurements. On scroll, only brand-new cards
         // are measured; existing heights come from cache. On resize (width
         // change) every card is re-measured since its rendered height changes.
@@ -933,10 +1115,20 @@
             observeCard(it.node);
             const existing = postMap.get(it.key);
             if (!existing) {
-                postMap.set(it.key, { height: measureCard(it.node), col: -1, top: 0, missing: 0 });
+                // Its arrival batch, for Heat Pills ordering: fixed for good.
+                const t = performance.now();
+                if (t - lastArrival > ARRIVAL_GAP_MS || t - batchOpened > ARRIVAL_MAX_MS) { ++pageSeq; batchOpened = t; }
+                lastArrival = t;
+                postMap.set(it.key, { height: measureCard(it.node), col: -1, top: 0, missing: 0, seq: ++slotSeq, born: t, page: pageSeq });
             } else if (remeasure) {
                 existing.height = measureCard(it.node);
             }
+            // For Heat Pills ordering: its heat, which outlives the card
+            // being unloaded.
+            const slot = postMap.get(it.key);
+            if (savedByKey.size) savedByKey.delete(it.key);
+            const heat = it.node.getAttribute('data-rhp-heat');
+            if (heat !== null && slot.heat === undefined) slot.heat = Number(heat);   // first one sticks
         }
 
         // Release the slots of posts that are really gone. A post that is
@@ -949,45 +1141,38 @@
         for (const [k, p] of postMap) {
             if (liveKeys.has(k)) { p.missing = 0; continue; }
             if (!p.missing) p.missing = now;
-            if (now - p.missing >= ORPHAN_GRACE_MS) postMap.delete(k);
+            if (now - p.missing >= ORPHAN_GRACE_MS) { postMap.delete(k); savedByKey.delete(k); }
             else nextPrune = Math.min(nextPrune, p.missing + ORPHAN_GRACE_MS);
         }
         if (nextPrune !== Infinity) schedulePrune(nextPrune - now);
 
-        // Heat Pills order (see 0.3.33): within each page of the feed, cards
-        // marked data-rhp-order trade slots so they appear in that order.
-        const orderGroups = new Map();
-        for (const it of items) {
-            if (!it.isCard || !postMap.has(it.key)) continue;
-            const rank = it.node.getAttribute('data-rhp-order');
-            if (rank === null) continue;
-            const page = it.node.parentElement;
-            if (!orderGroups.has(page)) orderGroups.set(page, []);
-            orderGroups.get(page).push({ key: it.key, rank: Number(rank) });
-        }
-        if (orderGroups.size && !columnsChanged) {
+        // Heat Pills order (see 0.3.34): each page of the feed is ordered by
+        // heat as a whole - mounted or not - within the slots it already has.
+        if ((heatSort || heatApplied) && !columnsChanged) {
+            heatApplied = heatSort;
             const seq = Array.from(postMap.keys());
-            const index = new Map(seq.map((k, i) => [k, i]));
+            const groups = new Map();
+            seq.forEach((key, idx) => {
+                const p = postMap.get(key);
+                if (!groups.has(p.page)) groups.set(p.page, []);
+                groups.get(p.page).push({ key, idx, p });
+            });
             const next = seq.slice();
-            const cols = new Map();
             let moved = false;
-            for (const group of orderGroups.values()) {
-                const slots = group.map(g => index.get(g.key)).sort((a, b) => a - b);
-                group.sort((a, b) => a.rank - b.rank);
-                group.forEach((g, j) => {
-                    if (next[slots[j]] !== g.key) moved = true;
-                    next[slots[j]] = g.key;
-                    cols.set(g.key, postMap.get(seq[slots[j]]).col);
-                });
+            for (const group of groups.values()) {
+                if (group.length < 2) continue;
+                const slots = group.map(g => g.idx);            // already ascending
+                const want = group.slice().sort((a, b) => heatSort
+                    ? ((b.p.heat ?? -Infinity) - (a.p.heat ?? -Infinity)) || (a.p.seq - b.p.seq)
+                    : a.p.seq - b.p.seq);
+                if (want.every((g, j) => g.idx === slots[j])) continue;
+                moved = true;
+                want.forEach((g, j) => { next[slots[j]] = g.key; g.p.col = -1; });
             }
             if (moved) {
                 const old = postMap;
                 postMap = new Map();
-                for (const k of next) {
-                    const p = old.get(k);
-                    if (cols.has(k)) p.col = cols.get(k);
-                    postMap.set(k, p);
-                }
+                for (const k of next) postMap.set(k, old.get(k));
             }
         }
 
@@ -1037,9 +1222,14 @@
         for (const [frame, sp] of spans) {
             sp.bottom = Math.max(sp.bottom, sp.top);
             placeBox(frame, sp.top, 0, '100%', sp.bottom - sp.top);
+            frame.__rmcTop = sp.top;
         }
         const frameTop = (frame) => (frame && spans.has(frame)) ? spans.get(frame).top : 0;
 
+        let heatWake = Infinity;
+        const animate = !columnsChanged && !widthChanged && !document.hidden && !reduceMotion.matches &&
+            typeof Element.prototype.animate === 'function';
+        const motions = [];
         // Position the cards. The layoutKey memo skips setAttribute when a card
         // hasn't moved — so a layout where nothing changed writes nothing, which
         // is what keeps scroll cheap and flash-free.
@@ -1049,14 +1239,47 @@
             if (!p) continue;
             const leftPx = GAP + p.col * (colWidthPx + GAP);
             const topPx = p.top - frameTop(it.frame);
-            const layoutKey = `${colWidthPx.toFixed(2)}|${topPx}|${leftPx.toFixed(2)}`;
-            if (it.node.dataset.rmcKey === layoutKey) continue;
-            it.node.dataset.rmcKey = layoutKey;
-            it.node.setAttribute(
-                "style",
-                `position:absolute; width:${colWidthPx}px; top:${topPx}px; left:${leftPx}px; margin:0; padding:0`
-            );
+            // Heat sort on and this card not scored yet: hold it invisible so
+            // it is first seen in its sorted place (see 0.3.34).
+            const waiting = heatSort && p.heat === undefined && p.born !== undefined && (now - p.born) < HEAT_WAIT_MS;
+            if (waiting) heatWake = Math.min(heatWake, p.born + HEAT_WAIT_MS - now);
+            const layoutKey = `${colWidthPx.toFixed(2)}|${topPx}|${leftPx.toFixed(2)}${waiting ? '|w' : ''}`;
+            if (it.node.dataset.rmcKey !== layoutKey) {
+                it.node.dataset.rmcKey = layoutKey;
+                it.node.setAttribute(
+                    "style",
+                    `position:absolute; width:${colWidthPx}px; top:${topPx}px; left:${leftPx}px; margin:0; padding:0${waiting ? '; opacity:0' : ''}`
+                );
+            }
+
+            // Motion (0.3.37). Works in feed coordinates, so a card carried
+            // along by its batch frame counts as moved too.
+            const fresh = !seenCards.has(it.node) || it.node.__rmcWaiting === true;
+            it.node.__rmcWaiting = waiting;
+            seenCards.add(it.node);
+            if (waiting) continue;
+            const hadPlace = p.sx !== undefined;
+            const dx = hadPlace ? p.sx - leftPx : 0, dy = hadPlace ? p.sy - p.top : 0;
+            const oldTop = p.sy;
+            p.sx = leftPx; p.sy = p.top;
+            if (!animate || motions.length >= MOTION_MAX || !(fresh || dx || dy)) continue;
+            const near = (t) => t < viewBottom + MOTION_MARGIN && t + p.height > viewTop - MOTION_MARGIN;
+            if (fresh || Math.abs(dy) > window.innerHeight / 2 || Math.abs(dx) > 1) {
+                if (near(p.top)) motions.push({ node: it.node });
+            } else if (near(p.top) || near(oldTop)) {
+                motions.push({ node: it.node, dx, dy });
+            }
         }
+        for (const m of motions) {
+            if (m.node.__rmcAnim) m.node.__rmcAnim.cancel();
+            m.node.__rmcAnim = m.dx === undefined
+                ? m.node.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+                    { duration: FADE_IN_MS, easing: 'ease-out' })
+                : m.node.animate([{ transform: `translate(${m.dx}px, ${m.dy}px)` }, { transform: 'none' }],
+                    { duration: SLIDE_MS, easing: 'cubic-bezier(.2, .7, .2, 1)' });
+        }
+        clearTimeout(heatTimer);
+        if (heatWake !== Infinity) heatTimer = setTimeout(requestLayout, heatWake + 30);
 
         // Place each virtualization spacer over what it stands in for: a
         // single card's slot, or the full-width span of a batch. Reddit
@@ -1117,17 +1340,75 @@
 
         const bottom = Math.max(gridHeight, loaderBottom);
         if (bottom > GAP && parent.style.height !== bottom + "px") parent.style.height = bottom + "px";
+
+        heldNow = new Set(holders);
+        if (holders.length) scheduleRestore();
     };
+
+    let heldNow = new Set();   // the placeholders standing in for unloaded cards, as of the last layout
+    // Put back the cards Reddit unloaded whose slot is near the viewport (see
+    // 0.3.39). Positions are our own; the only DOM read is the scroll offset.
+    const RESTORE_AGAIN_MS = 1500;   // never fight Reddit over one card faster than this
+    let restoreTimer = 0;
+    // Swap one placeholder for its kept card(s) if its slot is within a screen
+    // of the viewport and we did not just do so (never fight Reddit in a loop).
+    const putBack = function(h, viewTop, now, wait) {
+        if (!h.isConnected || !h.__rmcKeys) return;
+        let saved = h.__rmcSaved;
+        if (!saved || !saved.length) {
+            // The swap was not recognised: use the cards remembered by key.
+            saved = h.__rmcKeys.map(k => savedByKey.get(k)).filter(n => n && !n.isConnected);
+            if (!saved.length) return;
+        }
+        const reach = window.innerHeight, viewBottom = viewTop + reach;
+        let top = Infinity, bottom = -Infinity, recent = false;
+        for (const k of h.__rmcKeys) {
+            const p = postMap.get(k);
+            if (!p || p.top === undefined) continue;
+            top = Math.min(top, p.top);
+            bottom = Math.max(bottom, p.top + p.height);
+            if (p.selfRestored && now - p.selfRestored < wait) recent = true;
+        }
+        if (top === Infinity || top > viewBottom + reach || bottom < viewTop - reach) return;
+        if (recent) return true;   // due, but too soon: the caller tries again
+        for (const k of h.__rmcKeys) {
+            const p = postMap.get(k);
+            if (p) p.selfRestored = now;
+        }
+        h.__rmcSaved = null;
+        h.replaceWith(...saved);   // onFeedMutations places them on their slots at once
+    };
+    const restoreNearby = function() {
+        restoreTimer = 0;
+        if (!parent || !parent.isConnected || !heldNow.size ||
+            !document.documentElement.classList.contains('rmc-grid')) return;
+        const viewTop = window.scrollY - lastParentPageTop;
+        const now = performance.now();
+        let again = false;
+        for (const h of heldNow) if (putBack(h, viewTop, now, RESTORE_AGAIN_MS)) again = true;
+        if (again && !restoreTimer) restoreTimer = setTimeout(restoreNearby, RESTORE_AGAIN_MS);
+    };
+    // Reddit just unloaded something near the viewport: undo it right away.
+    const undoNearUnload = function(h) {
+        if (!parent || !lastColWidth || !document.documentElement.classList.contains('rmc-grid')) return;
+        putBack(h, window.scrollY - lastParentPageTop, performance.now(), 500);
+    };
+    const scheduleRestore = function() {
+        if (!restoreTimer) restoreTimer = setTimeout(restoreNearby, 120);
+    };
+    window.addEventListener('scroll', scheduleRestore, { passive: true });
 
     // Absolutely position a batch frame or a virtualization spacer, keeping
     // whatever inline style Reddit gave it so standing down can restore it.
     const placeBox = function(node, top, left, width, height) {
         const leftCss = typeof left === 'number' ? left + 'px' : left;
         const memo = `${top}|${leftCss}|${width}|${height}`;
-        if (node.dataset.rmcBox === memo) return;
+        const st = node.style;
+        // The memo only holds while our inline position is still there:
+        // Reddit can re-write a placeholder's style underneath us (0.3.36).
+        if (node.dataset.rmcBox === memo && st.position === 'absolute' && st.top === top + 'px') return;
         if (!('rmcBox' in node.dataset)) node.__rmcOrigStyle = node.getAttribute('style');
         node.dataset.rmcBox = memo;
-        const st = node.style;
         st.position = 'absolute';
         st.top = top + 'px';
         st.left = leftCss;
@@ -1355,23 +1636,77 @@
     // void and, past the grid, blank scroll space. So spacers and removals
     // left unmatched within one callback are paired up per container, in
     // order.
+    const batchOf = function(node) {
+        const b = node.parentElement && node.parentElement.closest('faceplate-batch');
+        return (b && parent && b !== parent && parent.contains(b)) ? b : null;
+    };
+    // A card Reddit just put back: onto its slot right now, not a frame later
+    // (see 0.3.38). Only writes styles; reads nothing that forces a reflow.
+    const placeRestored = function(root) {
+        if (!parent || !lastColWidth || !root.isConnected || !parent.contains(root) ||
+            !document.documentElement.classList.contains('rmc-grid')) return;
+        const cards = root.matches('article, shreddit-ad-post') ? [root]
+            : (root.querySelectorAll ? root.querySelectorAll('article, shreddit-ad-post') : []);
+        const now = performance.now();
+        const fresh = new Map();   // batch not placed yet -> top of its cards
+        const todo = [];
+        for (const node of cards) {
+            const post = node.tagName === 'ARTICLE' ? node.querySelector('shreddit-post') : null;
+            if (node.tagName === 'ARTICLE' && !post) continue;
+            const key = node.__rmcK || (post && post.getAttribute('permalink') ? 'p:' + post.getAttribute('permalink') : null);
+            const p = key && postMap.get(key);
+            if (!p || p.col < 0 || p.top === undefined) continue;
+            const frame = batchOf(node);
+            if (frame && !('rmcBox' in frame.dataset)) {
+                const s = fresh.get(frame) || { top: Infinity, bottom: -Infinity };
+                s.top = Math.min(s.top, p.top);
+                s.bottom = Math.max(s.bottom, p.top + p.height);
+                fresh.set(frame, s);
+            }
+            todo.push({ node, p, frame });
+        }
+        for (const [frame, sp] of fresh) {
+            placeBox(frame, sp.top, 0, '100%', sp.bottom - sp.top);
+            frame.__rmcTop = sp.top;
+        }
+        for (const { node, p, frame } of todo) {
+            delete node.dataset.rmcKey;   // the next layout re-writes it with its own memo
+            node.setAttribute('style',
+                `position:absolute; width:${lastColWidth}px; top:${p.top - ((frame && frame.__rmcTop) || 0)}px; ` +
+                `left:${GAP + p.col * (lastColWidth + GAP)}px; margin:0; padding:0`);
+        }
+    };
     const onFeedMutations = function(records) {
         let strayKeys = null, strayHolders = null;
         for (const m of records) {
-            let keys = null;
+            for (const a of m.addedNodes) {
+                if (a.nodeType === 1 && !isPlaceholder(a)) placeRestored(a);
+            }
+            let keys = null, gone = null;
             for (const r of m.removedNodes) {
                 if (r.nodeType !== 1) continue;
+                if (r.__rmcK) savedByKey.set(r.__rmcK, r);
+                else if (r.querySelectorAll && !isPlaceholder(r)) {
+                    for (const c of r.querySelectorAll('article, shreddit-ad-post')) if (c.__rmcK) savedByKey.set(c.__rmcK, c);
+                }
                 const k = keysOf(r);
-                if (k.length) keys = keys ? keys.concat(k) : k;
+                if (k.length) {
+                    keys = keys ? keys.concat(k) : k;
+                    if (!isPlaceholder(r)) (gone = gone || []).push(r);
+                    else if (r.__rmcSaved) gone = (gone || []).concat(r.__rmcSaved);   // placeholder replaced by a placeholder
+                }
             }
             let holder = null;
             for (const a of m.addedNodes) {
-                if (isPlaceholder(a) && !(a.__rmcKeys && a.__rmcKeys.length)) { holder = a; break; }
+                // A placeholder that already has keys is still taken when this
+                // record removed cards: Reddit re-uses the element (0.3.40).
+                if (isPlaceholder(a) && (keys || !(a.__rmcKeys && a.__rmcKeys.length) || !(a.__rmcSaved && a.__rmcSaved.length))) { holder = a; break; }
             }
-            if (keys && holder) { holder.__rmcKeys = keys; continue; }
+            if (keys && holder) { holder.__rmcKeys = keys; holder.__rmcSaved = gone; undoNearUnload(holder); continue; }
             if (keys) {
                 strayKeys = strayKeys || new Map();
                 if (!strayKeys.has(m.target)) strayKeys.set(m.target, []);
+                keys.__rmcSaved = gone;
                 strayKeys.get(m.target).push(keys);
             } else if (holder) {
                 strayHolders = strayHolders || new Map();
@@ -1385,7 +1720,7 @@
                 if (!ks) continue;
                 for (const h of hs) {
                     if (!ks.length) break;
-                    if (h.isConnected) h.__rmcKeys = ks.shift();
+                    if (h.isConnected) { h.__rmcKeys = ks.shift(); h.__rmcSaved = h.__rmcKeys.__rmcSaved; undoNearUnload(h); }
                 }
             }
         }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.6
+// @version      0.4.19
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -62,12 +62,17 @@
 //     (Hot is classically log10(score) + age / 12.5h; today's version is
 //     not public), so it can't be replaced, only re-arranged afterwards.
 //     This option re-orders the posts already on the page by heat score
-//     instead. Reddit loads the feed a page at a time and unloads pages
-//     that scroll far away, so posts are re-ordered WITHIN each loaded page,
-//     hottest first, never across pages; that keeps everything you have
-//     scrolled past where it was. With the Reddit Multi Column script
-//     (0.3.33+) the order is handed to its grid; without it, CSS `order` is
+//     instead. Posts are ranked ON ARRIVAL: those that load together are
+//     ranked once among themselves, hottest first, below everything already
+//     there, and never move again - so nothing you have scrolled past turns
+//     up a second time further down. With the Reddit Multi Column script
+//     (0.3.41+) the order is handed to its grid; without it, CSS `order` is
 //     used.
+//   - "Re-rank": the row with the sort menus and the Heat button stays
+//     pinned under Reddit's header while you scroll. Once more posts have
+//     loaded and you have scrolled well down, the Heat button turns into
+//     "Re-rank n new stories": it ranks everything loaded so far as a whole
+//     and jumps to the top, without reloading anything.
 //   - "Votes / Comments / Both" (a three-way pill under the sort, greyed out
 //     while it is off): what the sort looks at. With Both
 //     it is the geometric mean of the two, so a post needs both to lead.
@@ -221,7 +226,7 @@ button[${MARK}]:hover,
     // --- post age ------------------------------------------------------------
 
     function ageHoursOf(post) {
-        let stamp = post.getAttribute('created-timestamp');
+        let stamp = post.getAttribute('created-timestamp') || post.getAttribute('created');
         if (!stamp) {
             // Fallback: the "2 hr. ago" element in the post header.
             const sel = 'faceplate-timeago[ts], time[datetime]';
@@ -413,6 +418,24 @@ button[${MARK}]:hover,
 
     const ORDER = 'data-rhp-order';
     const FLEXED = 'data-rhp-flex';
+    const HEAT = 'data-rhp-heat';     // per-card score, read by Reddit Multi Column
+    const SORTING = 'data-rhp-sort';  // on <html> while the sort is on; its value changes with the settings
+    const BATCH = 'data-rhp-batch';   // per-card: which arrival batch it belongs to
+    const MERGE = 'data-rhp-merge';   // on <html>: changes when "Re-rank" is pressed (read by Multi Column)
+    const ARRIVAL_GAP_MS = 1500, ARRIVAL_MAX_MS = 3000;   // what counts as arriving together
+    let batchSeq = 0, mergeBase = 0, lastArrival = -Infinity, batchOpened = -Infinity;
+    const SCORE_WAIT_MS = 1200;       // how long a new page waits for subreddit sizes before it is scored
+    let sortEpoch = 1;
+    const pageSeen = new WeakMap();
+
+    // Settings changed: every card may be re-scored and re-ordered.
+    function resetScores() {
+        sortEpoch++;
+        for (const el of document.querySelectorAll('[' + HEAT + ']')) el.removeAttribute(HEAT);
+    }
+
+    // A single post's page (its comments): the Heat menu does not belong there.
+    const onPostPage = () => /\/comments\//.test(location.pathname);
 
     // Higher = hotter. Depends only on the post itself (and its weight), so a
     // page's order doesn't reshuffle as other pages load.
@@ -425,24 +448,61 @@ button[${MARK}]:hover,
 
     function applyOrder(posts, weight) {
         const active = S.sort;
-        if (!active && !document.querySelector('[' + ORDER + ']')) return;   // never used: touch nothing
+        const flag = active ? String(sortEpoch) : null;
+        let changed = document.documentElement.getAttribute(SORTING) !== flag;
+        if (flag === null) document.documentElement.removeAttribute(SORTING);
+        else if (changed) document.documentElement.setAttribute(SORTING, flag);
+        let unscored = false;
+        if (!active && !changed && !document.querySelector('[' + ORDER + ']')) return;   // never used: touch nothing
 
-        // Group cards by the page of the feed they arrived in.
+        // Group cards by their container. Within one, cards are ranked per
+        // ARRIVAL BATCH: posts that turn up together are ranked once among
+        // themselves, below everything already there, so a post you have
+        // scrolled past never moves and never turns up again further down.
         const pages = new Map();
+        noteFeed();
         for (const post of posts) {
             const card = post.closest('article') || post;
             const page = card.parentElement;
             if (!page) continue;
+            if (active && !card.hasAttribute(BATCH)) {
+                const t = performance.now();
+                if (t - lastArrival > ARRIVAL_GAP_MS || t - batchOpened > ARRIVAL_MAX_MS) { batchSeq++; batchOpened = t; }
+                lastArrival = t;
+                card.setAttribute(BATCH, batchSeq);
+                if (batchSeq > Math.max(mergeBase, feedBase + 1)) newCount++;
+            }
             if (!pages.has(page)) pages.set(page, []);
-            pages.get(page).push({ card, key: sortKey(post, weight.get(post) || 1) });
+            pages.get(page).push({ card, post, key: sortKey(post, weight.get(post) || 1) });
         }
 
-        let changed = false;
         const gridded = (document.documentElement.getAttribute('data-rmc-status') || '').startsWith('engaged');
         for (const [page, cards] of pages) {
+            // A card is scored once and keeps that score, so nothing that
+            // loads later can move it. A new page is scored as soon as its
+            // subreddit sizes are in (or after a short wait), all at once.
+            const fresh = active ? cards.filter(c => !c.card.hasAttribute(HEAT)) : [];
+            if (fresh.length) {
+                if (!pageSeen.has(page)) pageSeen.set(page, performance.now());
+                const sized = !(S.size && SUB_WEIGHT > 0) || cards.every(c => {
+                    const name = subredditOf(c.post);
+                    return !name || subs.has(name);
+                });
+                if (sized || performance.now() - pageSeen.get(page) > SCORE_WAIT_MS) {
+                    for (const c of fresh) c.card.setAttribute(HEAT, c.key.toPrecision(6));
+                    changed = true;
+                } else {
+                    unscored = true;
+                }
+            }
+
             // Inactive: hand back Reddit's own order rather than leaving ours.
             const ranked = active
-                ? cards.map((c, i) => ({ ...c, i })).sort((a, b) => (b.key - a.key) || (a.i - b.i))
+                ? cards.map((c, i) => ({
+                    ...c, i,
+                    b: Math.max(Number(c.card.getAttribute(BATCH)) || 0, mergeBase),
+                    k: c.card.hasAttribute(HEAT) ? Number(c.card.getAttribute(HEAT)) : c.key,
+                })).sort((a, b) => (a.b - b.b) || (b.k - a.k) || (a.i - b.i))
                 : cards;
             ranked.forEach((c, pos) => {
                 if (c.card.getAttribute(ORDER) !== String(pos)) {
@@ -475,14 +535,326 @@ button[${MARK}]:hover,
         }
         // Tell the Multi Column grid to lay out again.
         if (changed) document.dispatchEvent(new CustomEvent('rhp:order'));
+        if (unscored) setTimeout(schedule, 300);
+        syncRerank();
     }
+
+    // --- Re-rank ---------------------------------------------------------------
+    // Once posts have arrived in a later batch and you have scrolled well into
+    // the feed, the Heat button itself turns into "Re-rank n new stories".
+    // Pressing it ranks everything loaded so far as a whole and jumps to the
+    // top; nothing is reloaded, so the posts gathered while scrolling are kept.
+    let feedPath = location.pathname + location.search, feedBase = 0, rerankTimer = 0;
+    let newCount = 0;   // cards that arrived after the batch a re-rank would start from
+    window.addEventListener('scroll', () => {
+        if (!rerankTimer) rerankTimer = setTimeout(() => { rerankTimer = 0; syncRerank(); }, 250);
+    }, { passive: true });
+    // Another feed: its first batch is not something to re-rank. Called before
+    // new cards are given a batch, so that first batch counts as the base.
+    function noteFeed() {
+        const path = location.pathname + location.search;
+        if (path !== feedPath) { feedPath = path; feedBase = batchSeq; lastArrival = -Infinity; newCount = 0; }
+    }
+    // Once there is something to re-rank (later posts loaded, and you are well
+    // down the page) the Heat button's dot turns solid grey, and the menu
+    // gains a "Re-rank n new stories" row at the top.
+    function syncRerank() {
+        noteFeed();
+        if (!control) return;
+        const on = S.sort && newCount > 0 && batchSeq > Math.max(mergeBase, feedBase + 1) &&
+            window.scrollY > window.innerHeight * 1.5;
+        const row = control.querySelector('.rhp-rr');
+        const text = 'Re-rank ' + newCount + (newCount === 1 ? ' new story' : ' new stories');
+        const label = row.querySelector('span');
+        if (on && label.textContent !== text) label.textContent = text;
+        if (control.classList.contains('rhp-rerank') === on) return;
+        control.classList.toggle('rhp-rerank', on);
+        row.hidden = !on;
+        control.querySelector('button').title = on ? 'Heat Pills options – new stories to re-rank' : 'Heat Pills options';
+    }
+    function doRerank() {
+        mergeBase = ++batchSeq;          // every card so far is one batch now
+        lastArrival = -Infinity;         // and whatever loads next starts a new one
+        newCount = 0;
+        document.documentElement.setAttribute(MERGE, mergeBase);
+        window.scrollTo(0, 0);
+        document.dispatchEvent(new CustomEvent('rhp:order'));
+        syncRerank();
+        schedule();
+    }
+
+    // --- sticky sort row ---------------------------------------------------------
+    // The row with Reddit's sort menus and the Heat button stays in view under
+    // Reddit's header while you scroll.
+    //
+    // Preferred: CSS position: sticky, which the browser moves itself, in step
+    // with the scroll (a scripted pin always lags a fast scroll and then jumps).
+    // Sticky only holds while the element's parent is on screen, so it is put
+    // on the row's ancestor that sits beside the feed (stickEl), with a top
+    // offset that leaves exactly the row showing under the header.
+    // Whether that really sticks depends on Reddit's markup, so it is checked
+    // once you scroll; if the row scrolled away after all, the fallback pins
+    // it with position: fixed and a same-sized placeholder.
+    let stickMode = 'css', stickEl = null, stickDelta = null, stickChecks = 0, stickShown = false, stickBg = '';
+    let stuck = false, stickHolder = null, stickTop = Infinity, stickHeader = 0, stickRaf = 0;
+    const COVER = 12;   // background painted this far above the row, under the header: no see-through gap
+    function stickAncestor() {
+        const feed = document.querySelector('shreddit-feed');
+        if (!feed || !bar || bar.contains(feed)) return null;
+        let e = bar;
+        while (e.parentElement && !e.parentElement.contains(feed)) e = e.parentElement;
+        return e.parentElement ? e : null;
+    }
+    function clearCssSticky() {
+        if (stickEl) for (const k of ['position', 'top', 'z-index']) stickEl.style.removeProperty(k);
+        if (stickMode === 'css') decorate(false);
+        stickEl = null;
+        stickDelta = null;
+        stickShown = false;
+    }
+    function headerZ() {
+        const header = document.querySelector('reddit-header-large, header');
+        const hz = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
+        return String(Number.isFinite(hz) && hz > 1 ? hz - 1 : 1);
+    }
+    function measureSticky() {
+        if (!bar || !bar.isConnected) { stickTop = Infinity; return; }
+        const header = document.querySelector('reddit-header-large, header');
+        stickHeader = header ? Math.max(0, Math.round(header.getBoundingClientRect().bottom)) : 0;
+        if (stickMode === 'css') {
+            const feed = document.querySelector('shreddit-feed');
+            const el = stickAncestor();
+            if (!feed || !el) { clearCssSticky(); stickTop = Infinity; return; }
+            if (el !== stickEl) { clearCssSticky(); stickEl = el; stickChecks = 0; stickBg = pageBackground(bar); }
+            const br = bar.getBoundingClientRect();
+            if (br.width <= 0) { stickTop = Infinity; return; }
+            const fr = feed.getBoundingClientRect();
+            // Where the row rests, relative to the feed: only trusted while the
+            // row is plainly not stuck (or before sticky was ever applied).
+            if (stickDelta === null || br.top > stickHeader + 2) stickDelta = fr.top - br.top;
+            stickTop = fr.top + window.scrollY - stickDelta;
+            const top = (stickHeader - Math.round(br.top - el.getBoundingClientRect().top)) + 'px';
+            const st = el.style;
+            if (st.position !== 'sticky') st.setProperty('position', 'sticky', 'important');
+            if (st.top !== top) st.top = top;
+            const z = headerZ();
+            if (st.zIndex !== z) st.zIndex = z;
+            drawLine();
+            watchStickParent();
+            return;
+        }
+        const ref = stuck && stickHolder && stickHolder.isConnected ? stickHolder : bar;
+        const r = ref.getBoundingClientRect();
+        stickTop = r.width > 0 ? r.top + window.scrollY : Infinity;
+        if (stuck) {   // follow the placeholder (window resized)
+            bar.style.top = stickHeader + 'px';
+            bar.style.left = r.left + 'px';
+            bar.style.width = r.width + 'px';
+        }
+        drawLine();
+        watchStickParent();
+    }
+    // Two things are drawn around the row, by pseudo-elements (see UI_CSS) so
+    // they can be wider than the row itself:
+    //   - ALWAYS: the row's bottom line is continued left to the edge of the
+    //     content column (where the sidebar's line is) and right to the edge
+    //     of the window. It copies the colour and thickness of Reddit's own
+    //     line and is only drawn where Reddit's is not, so the two never
+    //     overlap into a heavier line.
+    //   - WHILE STUCK: a backdrop over the same span, COVER px up under the
+    //     header, so posts do not show through.
+    const STUCK = 'data-rhp-stuck', LINED = 'data-rhp-line';
+    let lineEl;   // the element whose bottom border is Reddit's line (null = none found)
+    function findLineEl() {
+        const has = (n) => {
+            const cs = getComputedStyle(n);
+            return parseFloat(cs.borderBottomWidth) > 0 && cs.borderBottomStyle !== 'none' &&
+                !/,\s*0\)$/.test(cs.borderBottomColor) && cs.borderBottomColor !== 'transparent';
+        };
+        const tries = [bar];
+        for (let n = bar.parentElement, i = 0; n && n !== document.body && i < 4; n = n.parentElement, i++) tries.push(n);
+        for (const k of bar.children) if (k !== control) tries.push(k);
+        for (const n of tries) if (has(n)) return n;
+        return null;
+    }
+    function drawLine() {
+        if (!bar || !bar.isConnected) return;
+        const st = bar.style;
+        if (!stuck && getComputedStyle(bar).position === 'static') st.position = 'relative';
+        const r = bar.getBoundingClientRect();
+        if (r.width <= 0) return;
+        const W = document.documentElement.clientWidth;
+        // Left: out to the outermost ancestor that starts a little left of the
+        // row (the content column's padding), never further.
+        let left = r.left;
+        for (let n = (stickHolder || bar).parentElement; n && n !== document.body; n = n.parentElement) {
+            const x = n.getBoundingClientRect().left;
+            if (x < r.left - 48) break;
+            if (x < left) left = x;
+        }
+        if (lineEl === undefined || (lineEl && !lineEl.isConnected)) lineEl = findLineEl();
+        let color = 'rgba(128,128,128,.25)', w = 1, top = r.height - 1, ls, rs;
+        const total = W - left;
+        if (lineEl) {
+            const cs = getComputedStyle(lineEl);
+            color = cs.borderBottomColor;
+            w = parseFloat(cs.borderBottomWidth) || 1;
+            const lr = lineEl.getBoundingClientRect();
+            if (stuck && !bar.contains(lineEl)) {
+                // Pinned by script, and Reddit's line stayed behind with the
+                // page: draw the whole line.
+                top = r.height - w; ls = total; rs = 0;
+            } else {
+                // Borders are painted on whole device pixels: land on the same
+                // ones, or the continuation sits a fraction of a pixel off.
+                const dpr = window.devicePixelRatio || 1;
+                top = Math.round(lr.bottom * dpr) / dpr - w - r.top;
+                ls = Math.max(0, lr.left - left);
+                rs = Math.max(0, W - lr.right);
+            }
+        } else {
+            // No line of Reddit's to continue: draw our own, only while stuck.
+            ls = stickShown || stuck ? total : 0; rs = 0;
+        }
+        const vars = {
+            '--rhp-l': Math.max(0, Math.round(r.left - left)) + 'px',
+            '--rhp-r': Math.max(0, Math.round(W - r.right)) + 'px',
+            '--rhp-lc': color, '--rhp-lw': w + 'px', '--rhp-lt': (Math.round(top * 1000) / 1000) + 'px',
+            '--rhp-ls': Math.round(ls) + 'px', '--rhp-rs': Math.round(rs) + 'px',
+        };
+        for (const k in vars) if (st.getPropertyValue(k) !== vars[k]) st.setProperty(k, vars[k]);
+        if (!bar.hasAttribute(LINED)) bar.setAttribute(LINED, '');
+    }
+    function decorate(on) {
+        if (!bar) return;
+        if (on) {
+            if (bar.style.getPropertyValue('--rhp-bg') !== stickBg) bar.style.setProperty('--rhp-bg', stickBg);
+            if (!bar.hasAttribute(STUCK)) bar.setAttribute(STUCK, '');
+        } else if (bar.hasAttribute(STUCK)) {
+            bar.removeAttribute(STUCK);
+            bar.style.removeProperty('--rhp-bg');
+        }
+        drawLine();
+    }
+    // The row's container changed width (sidebar opened / closed): a scripted
+    // pin holds pixel sizes, so let it go and pin it again at the new size.
+    let stickWatch = null, stickWatched = null;
+    function watchStickParent() {
+        const target = bar && (stickHolder || bar).parentElement;
+        if (target === stickWatched) return;
+        if (!stickWatch && typeof ResizeObserver === 'function') {
+            stickWatch = new ResizeObserver(() => {
+                if (stuck) { setStuck(false); measureSticky(); syncSticky(); }
+                else { measureSticky(); drawLine(); }
+            });
+        }
+        if (!stickWatch) return;
+        if (stickWatched) stickWatch.unobserve(stickWatched);
+        stickWatched = target || null;
+        if (target) stickWatch.observe(target);
+    }
+    function pageBackground(el) {
+        for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+            const c = getComputedStyle(n).backgroundColor;
+            if (c && c !== 'transparent' && !/,\s*0\)$/.test(c)) return c;
+        }
+        return isDark() ? '#0e1113' : '#ffffff';
+    }
+    function setStuck(on) {
+        if (on === stuck) return;
+        if (on) {
+            if (!bar || !bar.isConnected || !control || control.parentElement !== bar) return;
+            const r = bar.getBoundingClientRect();
+            const cs = getComputedStyle(bar);
+            const header = document.querySelector('reddit-header-large, header');
+            const hz = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
+            stickHolder = document.createElement('div');
+            stickHolder.setAttribute('aria-hidden', 'true');
+            stickHolder.style.cssText = 'flex: 0 0 auto; box-sizing: border-box; visibility: hidden; pointer-events: none;' +
+                ' width: ' + r.width + 'px; height: ' + r.height + 'px; margin: ' + cs.margin + ';';
+            bar.__rhpStyle = bar.getAttribute('style');
+            const bg = pageBackground(bar);
+            bar.before(stickHolder);
+            const st = bar.style;
+            st.setProperty('position', 'fixed', 'important');
+            st.top = stickHeader + 'px';
+            st.left = r.left + 'px';
+            st.width = r.width + 'px';
+            st.height = r.height + 'px';
+            st.margin = '0';
+            st.boxSizing = 'border-box';
+            st.zIndex = String(Number.isFinite(hz) && hz > 1 ? hz - 1 : 1);
+            stickBg = bg;
+            stuck = true;
+            decorate(true);
+        } else {
+            decorate(false);
+            if (bar) {
+                if (bar.__rhpStyle == null) bar.removeAttribute('style'); else bar.setAttribute('style', bar.__rhpStyle);
+                bar.__rhpStyle = undefined;
+            }
+            if (stickHolder) stickHolder.remove();
+            stickHolder = null;
+            stuck = false;
+            drawLine();
+        }
+    }
+    function syncSticky() {
+        stickRaf = 0;
+        if (stickMode === 'css') {
+            if (!bar || !bar.isConnected || !stickEl) return;
+            const past = Number.isFinite(stickTop) ? window.scrollY + stickHeader - stickTop : -1;
+            // Does it really stick? Looked at a few times, well past the point
+            // where it should; if the row has scrolled away, pin it by script.
+            if (past > 40 && stickChecks < 3) {
+                stickChecks++;
+                if (bar.getBoundingClientRect().top < stickHeader - 8) {
+                    clearCssSticky();
+                    stickMode = 'fixed';
+                    measureSticky();
+                    syncSticky();
+                    return;
+                }
+            }
+            // The row's backdrop, only while it is stuck (cosmetic, so being a
+            // frame late does not matter).
+            const show = past > 1;
+            if (show !== stickShown) {
+                stickShown = show;
+                decorate(show);
+            }
+            return;
+        }
+        if (stuck && (!bar || !bar.isConnected || !stickHolder || !stickHolder.isConnected)) { setStuck(false); return; }
+        setStuck(Number.isFinite(stickTop) && window.scrollY + stickHeader > stickTop + 1);
+    }
+    window.addEventListener('scroll', () => {
+        if (!stickRaf) stickRaf = requestAnimationFrame(syncSticky);
+    }, { passive: true });
+    window.addEventListener('resize', () => { measureSticky(); syncSticky(); });
 
     // --- the Heat menu -----------------------------------------------------------
 
     const UI_CSS = `
 [${FLEXED}] { display: flex !important; flex-direction: column !important; }
-#rhp-control { position: relative; display: inline-flex; vertical-align: middle; margin-left: 8px;
-    font-weight: 600; font-size: 12px; line-height: 16px; z-index: 5; }
+[data-rhp-line] { isolation: isolate; }
+[data-rhp-line]::before, [data-rhp-line]::after { content: ""; position: absolute; pointer-events: none;
+    left: calc(-1 * var(--rhp-l, 0px)); right: calc(-1 * var(--rhp-r, 0px)); }
+[data-rhp-line]::before { z-index: -1; top: -12px; bottom: 0; background: transparent; }
+[data-rhp-stuck]::before { background: var(--rhp-bg, transparent); }
+[data-rhp-line]::after { top: var(--rhp-lt, auto); height: var(--rhp-lw, 1px);
+    background: linear-gradient(var(--rhp-lc), var(--rhp-lc)) left / var(--rhp-ls, 0px) 100% no-repeat,
+                linear-gradient(var(--rhp-lc), var(--rhp-lc)) right / var(--rhp-rs, 0px) 100% no-repeat; }
+[data-rhp-bar] { display: flex !important; justify-content: flex-start !important; align-items: center !important;
+    text-align: left !important; }
+[data-rhp-bar="stretch"] { width: 100% !important; box-sizing: border-box !important; }
+[data-rhp-bar-in] { margin-left: 0 !important; margin-right: 0 !important; justify-content: flex-start !important; }
+[data-rhp-bar] > #rhp-control { margin-left: auto !important; order: 9999; }
+/* In normal flow with no stacking level of its own, so it scrolls UNDER
+   Reddit's sticky header like the sort menus beside it. The panel is fixed
+   and placed by script, so it needs no positioned parent. */
+#rhp-control { display: inline-flex; vertical-align: middle; margin-left: 8px;
+    font-weight: 600; font-size: 12px; line-height: 16px; }
 #rhp-control.rhp-floating { position: fixed; right: 16px; bottom: 16px; z-index: 1000; }
 #rhp-control > button { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
     height: 32px; padding: 0 10px; border-radius: 999px; font: inherit;
@@ -493,9 +865,18 @@ button[${MARK}]:hover,
 #rhp-control .rhp-dot { width: 8px; height: 8px; border-radius: 50%; background: #8ba2ad; }
 #rhp-control.rhp-on .rhp-dot { background: #e23d00; box-shadow: 0 0 0 3px rgba(226,61,0,.25); }
 #rhp-control.rhp-floating .rhp-dot { background: #fff; }
+/* Something to re-rank: solid grey dot (wins over the orange "sort on" dot). */
+#rhp-control.rhp-rerank .rhp-dot { background: #b8c2c8; box-shadow: 0 0 0 3px rgba(184,194,200,.3); }
+#rhp-panel .rhp-rr { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%;
+    cursor: pointer; padding: 6px 10px; margin: 0 0 8px; border-radius: 999px; white-space: nowrap;
+    font-weight: 600; background: rgba(128,128,128,.22); }
+#rhp-panel .rhp-rr[hidden] { display: none; }
+#rhp-panel .rhp-rr:hover { background: rgba(128,128,128,.35); }
+#rhp-panel .rhp-rr:focus-visible { outline: 2px solid #e23d00; outline-offset: 1px; }
+#rhp-panel .rhp-rr svg { width: 12px; height: 12px; color: #e23d00; flex: none; }
 /* Fixed and placed by script, so it can't be clipped by the header row or
    run off the edge of the window. */
-#rhp-panel { position: fixed; box-sizing: border-box; width: max-content; max-width: calc(100vw - 16px);
+#rhp-panel { position: fixed; z-index: 1000; box-sizing: border-box; width: max-content; max-width: calc(100vw - 16px);
     max-height: calc(100vh - 16px); overflow: auto; padding: 12px 14px;
     border-radius: 12px; font-weight: 400; font-size: 14px; line-height: 20px; letter-spacing: normal;
     text-align: left; text-transform: none; white-space: normal; cursor: default;
@@ -529,8 +910,9 @@ button[${MARK}]:hover,
         el.id = 'rhp-control';
         el.innerHTML = `
 <button type="button" aria-haspopup="true" aria-expanded="false" title="Heat Pills options">
-    <span class="rhp-dot"></span>Heat</button>
+    <span class="rhp-dot"></span><span class="rhp-label">Heat</span></button>
 <div id="rhp-panel" hidden>
+    <button type="button" class="rhp-rr" hidden title="Rank all loaded posts by heat and go to the top"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14V3M3 8l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>
     <label><input type="checkbox" data-k="sort">Sort by heat</label>
     <div class="rhp-seg" role="radiogroup" aria-label="Sort by">
         <button type="button" role="radio" data-by="votes">Votes</button>
@@ -561,14 +943,18 @@ button[${MARK}]:hover,
         };
         window.addEventListener('resize', place);
         window.addEventListener('scroll', place, { passive: true, capture: true });
-        button.addEventListener('click', () => toggle(panel.hidden));
+        button.addEventListener('click', e => {
+            toggle(panel.hidden);
+        });
         document.addEventListener('click', e => { if (!el.contains(e.target)) toggle(false); }, true);
         document.addEventListener('keydown', e => { if (e.key === 'Escape') toggle(false); });
         panel.addEventListener('click', e => {
+            if (e.target.closest?.('.rhp-rr')) { toggle(false); doRerank(); return; }
             const by = e.target.closest?.('[data-by]')?.getAttribute('data-by');
             if (!by || !S.sort) return;
             S.votes = by !== 'comments';
             S.comments = by !== 'votes';
+            resetScores();
             saveSettings();
             syncControl();
             schedule();
@@ -577,6 +963,7 @@ button[${MARK}]:hover,
             const k = e.target.getAttribute('data-k');
             if (!k) return;
             S[k] = e.target.checked;
+            resetScores();
             saveSettings();
             syncControl();
             schedule();
@@ -623,12 +1010,88 @@ button[${MARK}]:hover,
 
     // Keeps the menu beside Reddit's sort / view menus; Reddit re-renders that
     // row on navigation, so this runs on every pass.
+    // The row Reddit's sort / view menus sit in. Reddit aligns them to the
+    // right on some feeds (Home) and to the left on others; here they are
+    // always put on the left, and the Heat menu on the far right of that row,
+    // so it stands apart. The row is the nearest ancestor of the menus that is
+    // about as wide as the feed; narrower wrappers in between are un-pushed.
+    const BAR = 'data-rhp-bar', BAR_IN = 'data-rhp-bar-in';
+    let bar = null, barKey = null;
+    function findBar(dds) {
+        const first = dds[0], last = dds[dds.length - 1];
+        if (bar && bar.isConnected && barKey === last.parentElement && bar.contains(first)) return bar;
+        setStuck(false);
+        clearCssSticky();
+        stickMode = 'css';
+        lineEl = undefined;
+        for (const el of document.querySelectorAll('[' + LINED + ']')) {
+            el.removeAttribute(LINED);
+            for (const k of ['--rhp-l', '--rhp-r', '--rhp-lc', '--rhp-lw', '--rhp-lt', '--rhp-ls', '--rhp-rs']) el.style.removeProperty(k);
+        }
+        for (const el of document.querySelectorAll('[' + BAR + '], [' + BAR_IN + ']')) {
+            el.removeAttribute(BAR);
+            el.removeAttribute(BAR_IN);
+        }
+        bar = null;
+        let el = first.parentElement;
+        while (el && !el.contains(last)) el = el.parentElement;
+        if (!el || el === document.body) return null;
+        const feed = document.querySelector('shreddit-feed') || document.querySelector('main');
+        const want = feed ? feed.getBoundingClientRect().width * 0.8 : 0;
+        const inner = [];
+        let wide = true;
+        while (el.getBoundingClientRect().width < want) {
+            const up = el.parentElement;
+            // Never climb to something that holds the feed itself.
+            if (!up || up === document.body || (feed && up.contains(feed))) { wide = false; break; }
+            inner.push(el);
+            el = up;
+        }
+        for (const n of inner) n.setAttribute(BAR_IN, '');
+        el.setAttribute(BAR, wide ? '' : 'stretch');
+        bar = el;
+        barKey = last.parentElement;
+        return bar;
+    }
+
+    // Give the Heat menu the same distance from the right edge of the post
+    // area as the first sort menu has from its left edge. heatRight (viewport
+    // x of the menu's right edge) is what the Re-rank pill lines up with.
+    const EDGE_MIN = 16;
+    let heatRight = null;
+    function insetControl(first) {
+        const ref = document.querySelector('shreddit-feed') || bar;
+        if (!ref || !first.isConnected) return;
+        const rr = ref.getBoundingClientRect();
+        if (rr.width < 50) return;
+        // Only mirror a real left inset: if the sort menus are not actually at
+        // the left (the row could not be re-arranged), there is none to copy.
+        let leftGap = Math.max(0, first.getBoundingClientRect().left - rr.left);
+        if (leftGap > 64) leftGap = 0;
+        const cur = parseFloat(control.style.marginRight) || 0;
+        const natural = control.getBoundingClientRect().right + cur;      // where it sits with no margin
+        // ...and never closer than EDGE_MIN to the edge of the window.
+        const target = Math.min(rr.right - leftGap, document.documentElement.clientWidth - EDGE_MIN);
+        const m = Math.max(0, Math.min(300, Math.round(natural - target)));
+        if (Math.abs(m - cur) >= 1) control.style.marginRight = m ? m + 'px' : '';
+        heatRight = natural - m;
+    }
+
     function ensureControl() {
         if (!document.body) return;
         if (!control) control = buildControl();
-        const anchor = sortDropdowns().pop();
+        // Not on a single post's page: the sort menu there is for comments.
+        if (onPostPage()) { setStuck(false); clearCssSticky(); control.remove(); return; }
+        const dds = sortDropdowns();
+        const anchor = dds[dds.length - 1];
         if (anchor) {
-            if (anchor.nextElementSibling !== control) anchor.after(control);
+            const row = findBar(dds);
+            if (row) {
+                if (control.parentElement !== row || row.lastElementChild !== control) row.appendChild(control);
+                insetControl(dds[0]);
+                measureSticky();
+                syncSticky();
+            } else if (anchor.nextElementSibling !== control) anchor.after(control);
             control.classList.remove('rhp-floating');
         } else {
             const feedPage = document.querySelectorAll('shreddit-post').length >= MIN_POSTS;
