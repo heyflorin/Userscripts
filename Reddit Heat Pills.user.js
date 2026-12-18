@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.37
+// @version      0.4.40
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -557,12 +557,17 @@ button[${MARK}]:hover,
     }
     // Once there is something to re-rank (later posts loaded, and you are well
     // down the page) the Heat button's dot turns solid grey, and the menu
-    // gains a "Re-rank n new stories" row at the top.
+    // gains a "Re-rank n new stories" row at the bottom.
+    let rerankOffered = false;
     function syncRerank() {
         noteFeed();
         if (!control) return;
-        const on = S.sort && newCount > 0 && batchSeq > Math.max(mergeBase, feedBase + 1) &&
-            window.scrollY > window.innerHeight * 1.5;
+        // Offered once the reader is well down the page, and then kept for
+        // as long as there are new stories to re-rank: scrolling back up
+        // without re-ranking does not take it away again.
+        const pending = S.sort && newCount > 0 && batchSeq > Math.max(mergeBase, feedBase + 1);
+        const on = pending && (rerankOffered || window.scrollY > window.innerHeight * 1.5);
+        rerankOffered = on;
         const row = control.querySelector('.rhp-rr');
         const text = 'Re-rank ' + newCount + (newCount === 1 ? ' new story' : ' new stories');
         const label = row.querySelector('span');
@@ -1026,13 +1031,17 @@ button[${MARK}]:hover,
 #rhp-control > button:hover, #rhp-control > button[aria-expanded="true"] {
     background: var(--color-secondary-background-hover, rgba(128,128,128,.2)); }
 #rhp-control.rhp-floating > button { background: #e23d00; color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
-#rhp-control .rhp-dot { width: 8px; height: 8px; border-radius: 50%; background: #8ba2ad; }
+/* Three states that must not be mistaken for each other: sort off = hollow
+   ring, sort on = orange, new stories to re-rank = solid grey with a halo. */
+#rhp-control .rhp-dot { width: 8px; height: 8px; border-radius: 50%; box-sizing: border-box;
+    background: transparent; border: 1.5px solid #8ba2ad; }
+#rhp-control.rhp-on .rhp-dot, #rhp-control.rhp-rerank .rhp-dot, #rhp-control.rhp-floating .rhp-dot { border: 0; }
 #rhp-control.rhp-on .rhp-dot { background: #e23d00; box-shadow: 0 0 0 3px rgba(226,61,0,.25); }
 #rhp-control.rhp-floating .rhp-dot { background: #fff; }
 /* Something to re-rank: solid grey dot (wins over the orange "sort on" dot). */
 #rhp-control.rhp-rerank .rhp-dot { background: #b8c2c8; box-shadow: 0 0 0 3px rgba(184,194,200,.3); }
 #rhp-panel .rhp-rr { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%;
-    cursor: pointer; padding: 6px 10px; margin: 0 0 8px; border-radius: 999px; white-space: nowrap;
+    cursor: pointer; padding: 6px 10px; margin: 10px 0 0; border-radius: 999px; white-space: nowrap;
     font-weight: 600; background: rgba(128,128,128,.22); }
 #rhp-panel .rhp-rr[hidden] { display: none; }
 #rhp-panel .rhp-rr:hover { background: rgba(128,128,128,.35); }
@@ -1048,6 +1057,7 @@ button[${MARK}]:hover,
     box-shadow: 0 8px 24px rgba(0,0,0,.25); }
 #rhp-control.rhp-dark #rhp-panel { background: #181c1f; color: #eef1f3; border-color: rgba(255,255,255,.14); }
 #rhp-panel[hidden] { display: none; }
+#rhp-panel[popover] { margin: 0; right: auto; bottom: auto; height: auto; }
 #rhp-panel label { font-weight: 400; display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; white-space: nowrap; }
 #rhp-panel input { accent-color: #e23d00; width: 16px; height: 16px; margin: 0; }
 #rhp-panel .rhp-head { margin: 10px 0 2px; font-size: 12px; line-height: 16px; font-weight: 600; opacity: .65; }
@@ -1081,7 +1091,6 @@ button[${MARK}]:hover,
 <button type="button" aria-haspopup="true" aria-expanded="false" title="Heat Pills options">
     <span class="rhp-dot"></span><span class="rhp-label">Heat</span></button>
 <div id="rhp-panel" hidden>
-    <button type="button" class="rhp-rr" hidden title="Rank all loaded posts by heat and go to the top"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14V3M3 8l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>
     <label><input type="checkbox" data-k="sort">Sort by heat</label>
     <div class="rhp-seg" role="radiogroup" aria-label="Sort by">
         <button type="button" role="radio" data-by="votes">Votes</button>
@@ -1091,12 +1100,28 @@ button[${MARK}]:hover,
     <div class="rhp-head">Adjust for</div>
     <label><input type="checkbox" data-k="fresh">Freshness</label>
     <label><input type="checkbox" data-k="size">Subreddit size</label>
+    <button type="button" class="rhp-rr" hidden title="Rank all loaded posts by heat and go to the top"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14V3M3 8l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>
 </div>`;
         const button = el.querySelector('button');
         const panel = el.querySelector('#rhp-panel');
         // Below the button (above it if there's no room), kept inside the window.
+        // The open menu goes in the browser's top layer (Popover API), above
+        // everything on the page. As an ordinary fixed box it belonged to the
+        // sort row's own stacking level, and post cards that come later on the
+        // page (Multi Column's positioned cards) painted over it.
+        const canPop = typeof panel.showPopover === 'function';
+        if (canPop) panel.setAttribute('popover', 'manual');
+        const isPopped = () => { try { return panel.matches(':popover-open'); } catch (e) { return false; } };
+        const pop = () => {
+            if (!canPop || !panel.isConnected) return;
+            try {
+                if (!panel.hidden && !isPopped()) panel.showPopover();
+                else if (panel.hidden && isPopped()) panel.hidePopover();
+            } catch (e) { /* stays an ordinary fixed box */ }
+        };
         const place = () => {
             if (panel.hidden) return;
+            pop();   // (re-shown if the control was moved while open)
             const b = button.getBoundingClientRect();
             const w = panel.offsetWidth, h = panel.offsetHeight;
             const left = Math.max(8, Math.min(b.left, window.innerWidth - w - 8));
@@ -1108,6 +1133,7 @@ button[${MARK}]:hover,
         const toggle = open => {
             panel.hidden = !open;
             button.setAttribute('aria-expanded', String(open));
+            pop();
             place();
         };
         window.addEventListener('resize', place);
