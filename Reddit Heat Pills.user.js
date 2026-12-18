@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.34
+// @version      0.4.37
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -776,7 +776,11 @@ button[${MARK}]:hover,
     }
     function zoomedIn() {
         const vv = window.visualViewport;
-        return !!vv && vv.scale > 1.01;
+        // (Page Zoom on iPadOS also reports a scale above 1, but still shows
+        // the page's full width: only a pinch zoom shows part of it.)
+        if (!vv || !(vv.scale > 1.01)) return false;
+        const layoutW = document.documentElement.clientWidth;
+        return !layoutW || vv.width < layoutW * 0.98;
     }
     function drawLine(again) {
         if (!bar || !bar.isConnected) return;
@@ -836,12 +840,28 @@ button[${MARK}]:hover,
             // No line of Reddit's to continue: draw our own, only while stuck.
             ls = pinned ? total : 0; rs = 0;
         }
+        // Pinned at a fractional zoom (115%, 125%...): the row then rests
+        // between device pixels and Reddit's hairline is smeared over two of
+        // them, so it looks fainter than at the top of the page. There the
+        // whole line is drawn here instead, on whole device pixels and at
+        // least as thick as Reddit's, and the backdrop covers Reddit's own.
+        let cover = 0;
+        const vvp = window.visualViewport;
+        const eff = (window.devicePixelRatio || 1) * (vvp && vvp.scale > 1.01 && !zoomedIn() ? vvp.scale : 1);
+        if (pinned && Math.abs(eff - Math.round(eff)) > 0.01) {
+            if (l) cover = Math.max(0, Math.ceil(l.y + l.w - r.bottom));
+            w = Math.ceil(w * eff - 0.01) / eff;
+            top = Math.round((r.top + top) * eff) / eff - r.top;
+            ls = total; rs = 0;
+        }
         const vars = {
             '--rhp-l': Math.max(0, Math.round(r.left - left)) + 'px',
             '--rhp-r': Math.max(0, Math.round(W - r.right)) + 'px',
-            '--rhp-lc': color, '--rhp-lw': w + 'px', '--rhp-lt': (Math.round(top * 1000) / 1000) + 'px',
+            '--rhp-lc': color, '--rhp-lw': (Math.round(w * 1000) / 1000) + 'px', '--rhp-lt': (Math.round(top * 1000) / 1000) + 'px',
             '--rhp-ls': Math.round(ls) + 'px', '--rhp-rs': Math.round(rs) + 'px',
-            '--rhp-b': Math.max(0, Math.min(28, Math.ceil(top + w - r.height))) + 'px',
+            // Down to the TOP of Reddit's line, never over it: the backdrop is
+            // opaque and would paint the line out.
+            '--rhp-b': (cover || Math.max(0, Math.min(28, Math.floor((top - r.height) * 100) / 100))) + 'px',
         };
         if (stickBg) vars['--rhp-bg'] = stickBg;
         for (const k in vars) if (st.getPropertyValue(k) !== vars[k]) st.setProperty(k, vars[k]);

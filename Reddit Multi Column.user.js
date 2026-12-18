@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Multi Column
 // @namespace    https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
-// @version      0.3.43
+// @version      0.3.44
 // @description  Multi column layout for reddit redesign (with SPA nav support)
 // @author       Can Altıparmak
 // @homepageURL  https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
@@ -14,6 +14,20 @@
 // ==/UserScript==
 /* jshint esversion: 6 */
 
+// --- 0.3.44 ------------------------------------------------------------------
+// Two columns at narrower widths: at 115% page zoom the feed came out a single
+// column after a reload. Two columns now need only 300px cards (648px of
+// feed); three or more still need 400px each, so wide screens are unchanged.
+// The width used to decide whether to engage also counts the sub-grid's side
+// padding, which is removed once engaged (a feed could fit two columns while
+// engaged yet measure too narrow to engage after a reload).
+// The same reload problem had a second cause on iPadOS: Page Zoom reports a
+// visual-viewport scale above 1, which the Smart Zoom gate took for a pinch
+// zoom and skipped every layout. The gate now also requires that only part of
+// the page's width is visible.
+// One column (too narrow, card view): the grid's gap above every card, the
+// first included, and no <hr> lines between cards (html.rmc-single).
+//
 // --- 0.3.42 ------------------------------------------------------------------
 // Labels still read "card NOT kept" now and then: the removed card is only
 // kept on its placeholder when the swap is recognised, and some are not (a
@@ -532,6 +546,11 @@
     if (!/(^|\.)reddit\.com$/.test(location.hostname)) return;
 
     const MIN_WIDTH = 400;
+    // Two columns are allowed with narrower cards than that: at 115% page zoom
+    // (or in a narrower window) the feed is ~700-850px wide, which MIN_WIDTH
+    // alone turns into a single column. Three or more columns still need
+    // MIN_WIDTH each, so wide screens lay out exactly as before.
+    const MIN_WIDTH_TWO = 300;
 
     // Single symmetric gap, used for both the space between cards and the outer
     // margin on every side. (Was HGAP 17 / VGAP 12 — asymmetric.)
@@ -595,7 +614,7 @@
     let lastParentPageTop = 0;   // the feed's top in page coordinates, as of the last layout
 
     // --- Diagnostics ---------------------------------------------------------
-    const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.43';
+    const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.44';
     let lastStatus = '';
     const report = function(status) {
         if (status === lastStatus) return;
@@ -770,6 +789,18 @@
             html.rmc-veil shreddit-feed {
                 opacity: 0 !important;
             }
+            /* One column (window too narrow for the grid, card view): the same
+               space above every card as the grid's gap, the first one
+               included, and no divider lines between cards. */
+            html.rmc-single:not(.rmc-grid) shreddit-feed hr {
+                display: none !important;
+            }
+            html.rmc-single:not(.rmc-grid) shreddit-feed article,
+            html.rmc-single:not(.rmc-grid) shreddit-feed shreddit-ad-post {
+                display: block;
+                margin-top: ${GAP}px !important;
+                margin-bottom: 0 !important;
+            }
         `;
         (document.head || document.documentElement).appendChild(style);
     };
@@ -875,7 +906,9 @@
     // math in makeLayout so the "too narrow → stand down" decision matches what
     // would actually be rendered.
     const columnCountFor = function(containerWidth) {
-        return Math.max(1, Math.floor((containerWidth - GAP) / (MIN_WIDTH + GAP)));
+        const n = Math.floor((containerWidth - GAP) / (MIN_WIDTH + GAP));
+        if (n >= 2) return n;
+        return containerWidth >= 2 * (MIN_WIDTH_TWO + GAP) + GAP ? 2 : 1;
     };
 
     // The width the grid would actually get. Once engaged, that's the feed
@@ -889,9 +922,14 @@
         if (document.documentElement.classList.contains('rmc-grid') && parent) {
             return parent.clientWidth;
         }
+        // (The sub-grid around it loses its side padding once engaged, so its
+        // full width is what the feed ends up with: without counting that, a
+        // feed that fits two columns once engaged measured too narrow to ever
+        // engage after a reload.)
         const container = document.querySelector("div.main-container");
-        if (container) return container.clientWidth;
-        return window.innerWidth;
+        const subgrid = document.querySelector("div.subgrid-container");
+        const w = Math.max(container ? container.clientWidth : 0, subgrid ? subgrid.clientWidth : 0);
+        return w || window.innerWidth;
     };
 
     // True on phones / portrait tablets, where only a single column fits. There
@@ -940,6 +978,7 @@
         chromeState = null;
     };
     const applyChrome = function() {
+        document.documentElement.classList.remove('rmc-single');
         document.documentElement.classList.add('rmc-grid');
         const main = document.querySelector("main");
         // Already applied to the current chrome — nothing to do (no re-apply, so
@@ -1012,7 +1051,7 @@
                 report('stood down: mixed feed (' + location.pathname + ') - comments and posts are interleaved here');
             } else {
                 const w = gridWidth();
-                report('stood down: too narrow - ' + w + 'px fits ' + columnCountFor(w) + ' column(s), need ' + MIN_COLUMNS + ' (' + (MIN_COLUMNS * (MIN_WIDTH + GAP) + GAP) + 'px)');
+                report('stood down: too narrow - ' + w + 'px fits ' + columnCountFor(w) + ' column(s), need ' + MIN_COLUMNS + ' (' + (2 * (MIN_WIDTH_TWO + GAP) + GAP) + 'px)');
             }
             // Standing down a feed we were actively gridding (non-empty
             // postMap) because the path is now a post-detail page can only
@@ -1022,7 +1061,11 @@
             // priorFeed identity check already did: painting it stacked is
             // never right.
             if (!cleanup && postMap.size > 0 && isPostDetail()) suppressed = true;
+            // Card view in one column (too narrow for the grid): spaced like
+            // the grid, see the rmc-single rules.
+            const single = !cleanup && !isMixedFeed();
             standDown();
+            document.documentElement.classList.toggle('rmc-single', single);
             // If this is the previous feed still lingering on a post-detail
             // page, keep it hidden through the swap rather than letting the
             // stood-down (stacked) feed paint. standDown() reset opacity to
@@ -1531,7 +1574,17 @@
     const vv = window.visualViewport;
     // Only bail on zoom-IN (Safari Smart Zoom). Don't gate on zoom-out, since
     // some Safari configs report initial scale below 1 and we'd never lay out.
-    const isVvZoomedIn = () => vv ? vv.scale > 1.01 : false;
+    // iPadOS Safari's Page Zoom (115%, 125%...) ALSO reports a scale above 1,
+    // although it is a real re-layout at a narrower width, not a magnified
+    // view: gating on scale alone meant no layout ever ran at such a zoom, so
+    // after a reload the grid never engaged (0.3.44). A pinch / Smart Zoom is
+    // told apart by what it shows: only part of the page's width. Under Page
+    // Zoom the visible width still equals the layout width.
+    const isVvZoomedIn = () => {
+        if (!vv || !(vv.scale > 1.01)) return false;
+        const layoutW = document.documentElement.clientWidth;
+        return !layoutW || vv.width < layoutW * 0.98;
+    };
 
     // --- iOS top-overscroll (rubber band) handling ---------------------------
     // Reddit's header is position:fixed top-0. On iOS, over-scrolling past the
