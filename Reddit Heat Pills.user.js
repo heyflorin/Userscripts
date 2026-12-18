@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.20
+// @version      0.4.34
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -723,26 +723,68 @@ button[${MARK}]:hover,
     //   - WHILE STUCK: a backdrop over the same span, COVER px up under the
     //     header, so posts do not show through.
     const STUCK = 'data-rhp-stuck', LINED = 'data-rhp-line';
-    let lineEl;   // the element whose bottom border is Reddit's line (null = none found)
-    function findLineEl() {
-        const has = (n) => {
-            const cs = getComputedStyle(n);
-            return parseFloat(cs.borderBottomWidth) > 0 && cs.borderBottomStyle !== 'none' &&
-                !/,\s*0\)$/.test(cs.borderBottomColor) && cs.borderBottomColor !== 'transparent';
-        };
-        const tries = [bar];
-        for (let n = bar.parentElement, i = 0; n && n !== document.body && i < 4; n = n.parentElement, i++) tries.push(n);
-        for (const k of bar.children) if (k !== control) tries.push(k);
-        for (const n of tries) if (has(n)) return n;
+    let lineEl;   // the element that draws Reddit's line under the row (null = none found)
+    // How an element draws a horizontal line, if it does: its bottom border,
+    // (for what comes after the row) its top border, or being a thin filled
+    // strip such as an <hr>. Returns { y, w, color } in viewport pixels.
+    const seen = (c) => c && c !== 'transparent' && !/,\s*0\)$/.test(c);
+    function lineOf(n, after) {
+        const cs = getComputedStyle(n);
+        if (cs.display === 'none') return null;
+        const r = n.getBoundingClientRect();
+        if (r.width < 40) return null;
+        const bb = parseFloat(cs.borderBottomWidth), bt = parseFloat(cs.borderTopWidth);
+        if (after) {
+            if (bt > 0 && cs.borderTopStyle !== 'none' && seen(cs.borderTopColor)) return { y: r.top, w: bt, color: cs.borderTopColor, r };
+            if (r.height > 0 && r.height <= 3 && seen(cs.backgroundColor)) return { y: r.top, w: r.height, color: cs.backgroundColor, r };
+            if (r.height <= 3 && bb > 0 && cs.borderBottomStyle !== 'none' && seen(cs.borderBottomColor)) return { y: r.bottom - bb, w: bb, color: cs.borderBottomColor, r };
+            return null;
+        }
+        if (bb > 0 && cs.borderBottomStyle !== 'none' && seen(cs.borderBottomColor)) return { y: r.bottom - bb, w: bb, color: cs.borderBottomColor, r };
         return null;
     }
-    function drawLine() {
+    let lineAfter = false, lineTried = 0;
+    function findLineEl() {
+        const tries = [bar];
+        for (let n = bar.parentElement, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) tries.push(n);
+        for (const k of bar.children) if (k !== control) tries.push(k);
+        lineAfter = false;
+        // Only a line that sits at the row's bottom edge, not some border
+        // further away on a bigger container.
+        const edge = bar.getBoundingClientRect().bottom;
+        for (const n of tries) { const l = lineOf(n, false); if (l && Math.abs(l.y + l.w - edge) < 28) return n; }
+        // Not on the row or around it: something right after it (a rule, or
+        // the top border of what follows), within a few pixels of the row.
+        const bottom = bar.getBoundingClientRect().bottom;
+        for (let n = bar, i = 0; n && n !== document.body && i < 4; n = n.parentElement, i++) {
+            for (let sib = n.nextElementSibling, j = 0; sib && j < 2; sib = sib.nextElementSibling, j++) {
+                const l = lineOf(sib, true);
+                if (l && Math.abs(l.y - bottom) < 28) { lineAfter = true; return sib; }
+            }
+        }
+        return null;
+    }
+    // The right edge of the page, in the same coordinates as
+    // getBoundingClientRect(). Measured from the root element, NOT assumed to
+    // be at clientWidth: when the page is pinch-zoomed and panned sideways
+    // (iPad, iPhone) the rects shift, and "clientWidth - rect.right" then grows
+    // with the pan. The line reaching for that edge made the page wider, which
+    // allowed more panning, which made it wider still.
+    function pageRight() {
+        const de = document.documentElement;
+        return de.getBoundingClientRect().left + de.clientWidth;
+    }
+    function zoomedIn() {
+        const vv = window.visualViewport;
+        return !!vv && vv.scale > 1.01;
+    }
+    function drawLine(again) {
         if (!bar || !bar.isConnected) return;
         const st = bar.style;
         if (!stuck && getComputedStyle(bar).position === 'static') st.position = 'relative';
         const r = bar.getBoundingClientRect();
         if (r.width <= 0) return;
-        const W = document.documentElement.clientWidth;
+        const W = pageRight();
         // Left: out to the outermost ancestor that starts a little left of the
         // row (the content column's padding), never further.
         let left = r.left;
@@ -751,35 +793,55 @@ button[${MARK}]:hover,
             if (x < r.left - 48) break;
             if (x < left) left = x;
         }
-        if (lineEl === undefined || (lineEl && !lineEl.isConnected)) lineEl = findLineEl();
+        // (Looked for again now and then while none is found: it can render late.)
+        if (lineEl === undefined || (lineEl && !lineEl.isConnected) || (lineEl === null && performance.now() - lineTried > 1000)) {
+            lineTried = performance.now();
+            lineEl = findLineEl();
+        }
         let color = 'rgba(128,128,128,.25)', w = 1, top = r.height - 1, ls, rs;
         const total = W - left;
-        if (lineEl) {
-            const cs = getComputedStyle(lineEl);
-            color = cs.borderBottomColor;
-            w = parseFloat(cs.borderBottomWidth) || 1;
-            const lr = lineEl.getBoundingClientRect();
-            if (stuck && !bar.contains(lineEl)) {
-                // Pinned by script, and Reddit's line stayed behind with the
-                // page: draw the whole line.
+        const pinned = stickShown || stuck;
+        const l = lineEl ? lineOf(lineEl, lineAfter) : null;
+        // Reddit's line belongs to a container around the row, which leaves a
+        // gap under the row that differs from feed to feed (and shows posts
+        // through it while the row is stuck). Pull the line up to the row.
+        if (l && !stuck && lineEl !== bar && !bar.contains(lineEl)) {
+            const gap = l.y - r.bottom;
+            if (Math.abs(gap) >= 0.5 && Math.abs(gap) < 28) {
+                const cur = parseFloat(st.getPropertyValue('margin-bottom')) || 0;
+                const m = Math.max(-28, Math.min(0, Math.round((cur - gap) * 100) / 100));
+                if (Math.abs(m - cur) >= 0.25) {
+                    st.setProperty('margin-bottom', m + 'px', 'important');
+                    if (!again) return drawLine(true);
+                }
+            }
+        }
+        if (l) {
+            color = l.color;
+            w = l.w;
+            // Does Reddit's line travel with the row while it is pinned?
+            const rides = bar.contains(lineEl) || (stickMode === 'css' && stickEl && stickEl.contains(lineEl));
+            if (pinned && !rides && (stuck || lineAfter)) {
+                // It stayed behind with the page: draw the whole line.
                 top = r.height - w; ls = total; rs = 0;
             } else {
                 // Borders are painted on whole device pixels: land on the same
                 // ones, or the continuation sits a fraction of a pixel off.
                 const dpr = window.devicePixelRatio || 1;
-                top = Math.round(lr.bottom * dpr) / dpr - w - r.top;
-                ls = Math.max(0, lr.left - left);
-                rs = Math.max(0, W - lr.right);
+                top = Math.round((l.y + w) * dpr) / dpr - w - r.top;
+                ls = Math.max(0, l.r.left - left);
+                rs = Math.max(0, W - l.r.right);
             }
         } else {
             // No line of Reddit's to continue: draw our own, only while stuck.
-            ls = stickShown || stuck ? total : 0; rs = 0;
+            ls = pinned ? total : 0; rs = 0;
         }
         const vars = {
             '--rhp-l': Math.max(0, Math.round(r.left - left)) + 'px',
             '--rhp-r': Math.max(0, Math.round(W - r.right)) + 'px',
             '--rhp-lc': color, '--rhp-lw': w + 'px', '--rhp-lt': (Math.round(top * 1000) / 1000) + 'px',
             '--rhp-ls': Math.round(ls) + 'px', '--rhp-rs': Math.round(rs) + 'px',
+            '--rhp-b': Math.max(0, Math.min(28, Math.ceil(top + w - r.height))) + 'px',
         };
         if (stickBg) vars['--rhp-bg'] = stickBg;
         for (const k in vars) if (st.getPropertyValue(k) !== vars[k]) st.setProperty(k, vars[k]);
@@ -828,9 +890,9 @@ button[${MARK}]:hover,
             const r = bar.getBoundingClientRect();
             const cs = getComputedStyle(bar);
             const hz = parseInt(headerZ(), 10) + 1;
-            stickHolder = document.createElement('div');
+            stickHolder = document.createElement('rhp-hold');   // not a <div>: see buildControl
             stickHolder.setAttribute('aria-hidden', 'true');
-            stickHolder.style.cssText = 'flex: 0 0 auto; box-sizing: border-box; visibility: hidden; pointer-events: none;' +
+            stickHolder.style.cssText = 'display: block; flex: 0 0 auto; box-sizing: border-box; visibility: hidden; pointer-events: none;' +
                 ' width: ' + r.width + 'px; height: ' + r.height + 'px; margin: ' + cs.margin + ';';
             bar.__rhpStyle = bar.getAttribute('style');
             bar.before(stickHolder);
@@ -904,7 +966,7 @@ button[${MARK}]:hover,
 /* The row is always opaque (it is the page's own colour), so it can never sit
    see-through over posts; while stuck the backdrop also reaches both edges
    and a little up under the header. */
-[data-rhp-line]::before { z-index: -1; top: 0; bottom: 0; left: 0; right: 0; background: var(--rhp-bg, transparent); }
+[data-rhp-line]::before { z-index: -1; top: 0; bottom: calc(-1 * var(--rhp-b, 0px)); left: 0; right: 0; background: var(--rhp-bg, transparent); }
 [data-rhp-stuck]::before { top: -12px; left: calc(-1 * var(--rhp-l, 0px)); right: calc(-1 * var(--rhp-r, 0px)); }
 [data-rhp-line]::after { left: calc(-1 * var(--rhp-l, 0px)); right: calc(-1 * var(--rhp-r, 0px)); }
 [data-rhp-line]::after { top: var(--rhp-lt, auto); height: var(--rhp-lw, 1px);
@@ -912,15 +974,31 @@ button[${MARK}]:hover,
                 linear-gradient(var(--rhp-lc), var(--rhp-lc)) right / var(--rhp-rs, 0px) 100% no-repeat; }
 [data-rhp-bar] { display: flex !important; justify-content: flex-start !important; align-items: center !important;
     text-align: left !important; }
+/* One row box on every feed: Reddit's own rows differ by a few pixels in
+   height, padding and margins from feed to feed. */
+[data-rhp-bar] { height: 40px !important; min-height: 40px !important; box-sizing: border-box !important;
+    padding-top: 0 !important; padding-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0; }
+[data-rhp-bar] > *, [data-rhp-bar-in] { margin-top: 0 !important; margin-bottom: 0 !important; }
+[data-rhp-bar-in] { padding-top: 0 !important; padding-bottom: 0 !important; }
 [data-rhp-bar="stretch"] { width: 100% !important; box-sizing: border-box !important; }
 [data-rhp-bar-in] { margin-left: 0 !important; margin-right: 0 !important; justify-content: flex-start !important; }
 [data-rhp-bar] > #rhp-control { margin-left: auto !important; order: 9999; }
+/* The sort menus come first in the row, whatever Reddit puts before them
+   (custom feeds have a box there that would push them in from the left). */
+[data-rhp-bar] > [data-rhp-bar-first] { order: -1 !important; margin-left: 0 !important; margin-right: 16px !important; }
 /* In normal flow with no stacking level of its own, so it scrolls UNDER
    Reddit's sticky header like the sort menus beside it. The panel is fixed
    and placed by script, so it needs no positioned parent. */
-#rhp-control { display: inline-flex; vertical-align: middle; margin-left: 8px;
+#rhp-control { display: inline-flex !important; visibility: visible !important; vertical-align: middle; margin-left: 8px;
     font-weight: 600; font-size: 12px; line-height: 16px; }
 #rhp-ownbar { box-sizing: border-box; min-height: 40px; padding: 4px 16px; }
+/* One text size for everything in the row: the size of Reddit's sort menus
+   (--rhp-fs, measured by script). Reddit's own menus and their pop-ups are
+   left alone: they are what the size is taken from. */
+#rhp-control > button { font-size: var(--rhp-fs, 12px); }
+[data-rhp-bar] :not(#rhp-control, #rhp-control *, svg, svg *, shreddit-sort-dropdown, shreddit-sort-dropdown *,
+    faceplate-dropdown-menu, faceplate-dropdown-menu *, [role="menu"], [role="menu"] *) {
+    font-size: var(--rhp-fs, 12px) !important; }
 #rhp-control.rhp-floating { position: fixed; right: 16px; bottom: 16px; z-index: 1000; }
 #rhp-control > button { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
     height: 32px; padding: 0 10px; border-radius: 999px; font: inherit;
@@ -965,14 +1043,19 @@ button[${MARK}]:hover,
 #rhp-panel .rhp-seg.rhp-off button { cursor: default; pointer-events: none; }
 #rhp-panel .rhp-seg.rhp-off button[aria-checked="true"] { background: rgba(128,128,128,.55); }`;
 
-    let control = null;
+    let control = null, uiStyle = null;
 
     function buildControl() {
-        const style = document.createElement('style');
-        style.textContent = UI_CSS;
-        (document.head || document.documentElement).appendChild(style);
+        uiStyle = document.createElement('style');
+        uiStyle.textContent = UI_CSS;
+        uiStyle.setAttribute('data-rhp-ui', '');
+        (document.head || document.documentElement).appendChild(uiStyle);
 
-        const el = document.createElement('div');
+        // Our elements are deliberately not <div>s. Page-styling extensions
+        // (and Reddit itself) style these rows with rules such as "row > div"
+        // and "div:nth-of-type(1)"; a <div> of ours can be hidden by such a
+        // rule, or shift which of Reddit's elements the rule lands on.
+        const el = document.createElement('rhp-heat');
         el.id = 'rhp-control';
         el.innerHTML = `
 <button type="button" aria-haspopup="true" aria-expanded="false" title="Heat Pills options">
@@ -1081,7 +1164,7 @@ button[${MARK}]:hover,
     // always put on the left, and the Heat menu on the far right of that row,
     // so it stands apart. The row is the nearest ancestor of the menus that is
     // about as wide as the feed; narrower wrappers in between are un-pushed.
-    const BAR = 'data-rhp-bar', BAR_IN = 'data-rhp-bar-in';
+    const BAR = 'data-rhp-bar', BAR_IN = 'data-rhp-bar-in', BAR_FIRST = 'data-rhp-bar-first';
     let bar = null, barKey = null;
     let ownBar = null;
     // Let go of the current row: unpin it and take our marks off it.
@@ -1092,14 +1175,96 @@ button[${MARK}]:hover,
         lineEl = undefined;
         for (const el of document.querySelectorAll('[' + LINED + ']')) {
             el.removeAttribute(LINED);
-            for (const k of ['--rhp-l', '--rhp-r', '--rhp-lc', '--rhp-lw', '--rhp-lt', '--rhp-ls', '--rhp-rs', '--rhp-bg']) el.style.removeProperty(k);
+            for (const k of ['--rhp-l', '--rhp-r', '--rhp-lc', '--rhp-lw', '--rhp-lt', '--rhp-ls', '--rhp-rs', '--rhp-bg', '--rhp-b', '--rhp-fs', 'margin-bottom', 'margin-top']) el.style.removeProperty(k);
         }
         stickBg = '';
-        for (const el of document.querySelectorAll('[' + BAR + '], [' + BAR_IN + ']')) {
+        unsizeText();
+        for (const el of document.querySelectorAll('[' + BAR + '], [' + BAR_IN + '], [' + BAR_FIRST + ']')) {
             el.removeAttribute(BAR);
             el.removeAttribute(BAR_IN);
+            el.removeAttribute(BAR_FIRST);
         }
         bar = null;
+    }
+    // The text size of Reddit's sort menus ("Best", "Hot"...), remembered so
+    // that feeds whose row has no such text (Home) use the same size.
+    const FS_KEY = 'rhp-row-font';
+    let rowFont = '';
+    try { rowFont = localStorage.getItem(FS_KEY) || ''; } catch (e) { /* default */ }
+    function textSize(root, depth) {
+        const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let t = w.nextNode(); t; t = w.nextNode()) {
+            const el = t.parentElement;
+            if (!el || t.nodeValue.trim().length < 2 || /^(style|script|title|desc)$/i.test(el.localName)) continue;
+            if (!el.getClientRects().length) continue;
+            const fs = parseFloat(getComputedStyle(el).fontSize);
+            if (fs >= 9 && fs <= 24) return fs;
+        }
+        if (depth > 3) return 0;
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) { const fs = textSize(el.shadowRoot, depth + 1); if (fs) return fs; }
+        }
+        return 0;
+    }
+    function syncRowFont(dds) {
+        if (!bar) return;
+        let fs = 0;
+        for (const dd of dds || []) {
+            fs = textSize(dd, 0) || (dd.shadowRoot ? textSize(dd.shadowRoot, 0) : 0);
+            if (fs) break;
+        }
+        // Reddit's sort menus are not the same size on every feed either
+        // (larger on Home): the smallest one seen is the size for all.
+        if (fs) fs = Math.max(11, Math.min(fs, parseFloat(rowFont) || 12));
+        if (fs) {
+            const v = fs + 'px';
+            if (v !== rowFont) { rowFont = v; try { localStorage.setItem(FS_KEY, v); } catch (e) { /* not kept */ } }
+        }
+        if (rowFont) { if (bar.style.getPropertyValue('--rhp-fs') !== rowFont) bar.style.setProperty('--rhp-fs', rowFont); }
+        sizeText(bar, 0, parseFloat(rowFont) || 12, bar.getBoundingClientRect());
+    }
+    // The stylesheet rule cannot reach text that a component sizes inside its
+    // own shadow tree (the "For You / Following" tabs on Home), so every
+    // element of the row that holds text is also sized directly.
+    // Only text that is IN the row: a menu's pop-up list hangs below it and
+    // keeps its own size.
+    const SKIP_FS = '#rhp-control, svg, style, script';
+    let sized = [];
+    function sizeText(root, depth, px, box) {
+        const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let t = w.nextNode(); t; t = w.nextNode()) {
+            const el = t.parentElement;
+            if (!el || !t.nodeValue.trim() || el.closest(SKIP_FS)) continue;
+            const q = el.getBoundingClientRect();
+            const mid = (q.top + q.bottom) / 2;
+            if (q.height <= 0 || mid < box.top - 2 || mid > box.bottom + 2) continue;
+            if (Math.abs(parseFloat(getComputedStyle(el).fontSize) - px) < 0.1) continue;
+            if (!sized.includes(el)) sized.push(el);
+            el.style.setProperty('font-size', px + 'px', 'important');
+        }
+        if (depth > 4) return;
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot && !el.closest(SKIP_FS)) sizeText(el.shadowRoot, depth + 1, px, box);
+        }
+    }
+    function unsizeText() {
+        for (const el of sized) el.style.removeProperty('font-size');
+        sized = [];
+    }
+    // Same space above the row on every feed where it sits right under the
+    // header (Home, Popular, News...): Reddit's containers leave a different
+    // few pixels there from feed to feed. Rows further down the page (under a
+    // community or custom-feed banner) are left where they are.
+    const ROW_GAP = 8;
+    function alignRow() {
+        if (!bar || !bar.isConnected || bar === ownBar || stuck || stickShown || window.scrollY > 1) return;
+        const r = bar.getBoundingClientRect();
+        if (r.width <= 0) return;
+        const off = r.top - (headerBottom() + ROW_GAP);
+        if (Math.abs(off) < 0.5 || Math.abs(off) > 40) return;
+        const cur = parseFloat(bar.style.getPropertyValue('margin-top')) || 0;
+        const m = Math.max(-40, Math.min(40, Math.round((cur - off) * 100) / 100));
+        if (Math.abs(m - cur) >= 0.25) bar.style.setProperty('margin-top', m + 'px', 'important');
     }
     function findBar(dds) {
         const first = dds[0], last = dds[dds.length - 1];
@@ -1122,6 +1287,7 @@ button[${MARK}]:hover,
         }
         for (const n of inner) n.setAttribute(BAR_IN, '');
         el.setAttribute(BAR, wide ? '' : 'stretch');
+        for (const c of el.children) if (c.contains(first)) { c.setAttribute(BAR_FIRST, ''); break; }
         bar = el;
         barKey = last.parentElement;
         return bar;
@@ -1144,15 +1310,52 @@ button[${MARK}]:hover,
         const cur = parseFloat(control.style.marginRight) || 0;
         const natural = control.getBoundingClientRect().right + cur;      // where it sits with no margin
         // ...and never closer than EDGE_MIN to the edge of the window.
-        const target = Math.min(rr.right - leftGap, document.documentElement.clientWidth - EDGE_MIN);
+        const target = Math.min(rr.right - leftGap, pageRight() - EDGE_MIN);
         const m = Math.max(0, Math.min(300, Math.round(natural - target)));
         if (Math.abs(m - cur) >= 1) control.style.marginRight = m ? m + 'px' : '';
         heatRight = natural - m;
     }
 
+    // Can the Heat button actually be seen where it was put?
+    let ownPath = null, unseen = 0;
+    // Returns '' when it can, else what is wrong.
+    function controlHidden() {
+        if (!control.isConnected) return 'detached';
+        const r = control.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return 'no size ' + Math.round(r.width) + 'x' + Math.round(r.height);
+        if (zoomedIn()) return '';   // positions mean little while pinch-zoomed
+        const W = pageRight(), X0 = W - document.documentElement.clientWidth;
+        if (r.left >= W - 4 || r.right <= X0 + 4) return 'off side x=' + Math.round(r.left) + ' W=' + W;   // off the side of the window
+        if (getComputedStyle(control).visibility !== 'visible') return 'visibility';
+        for (let n = control.parentElement; n && n !== document.body; n = n.parentElement) {
+            const cs = getComputedStyle(n);
+            if (parseFloat(cs.opacity) < 0.05) return 'opacity in ' + n.localName;
+            if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {  // clipped away by a container
+                const q = n.getBoundingClientRect();
+                if (r.right <= q.left + 1 || r.left >= q.right - 1 || r.bottom <= q.top + 1 || r.top >= q.bottom - 1) return 'clipped by ' + n.localName;
+            }
+        }
+        // Something else drawn over it (only knowable while it is on screen,
+        // below Reddit's header).
+        const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+        if (cy > stickHeader + 2 && cy < window.innerHeight - 2 && document.elementFromPoint) {
+            const top = document.elementFromPoint(cx, cy);
+            if (top && !control.contains(top) && !top.contains(control) && !(bar && bar.contains(top))) {
+                return 'covered by ' + top.localName + (top.id ? '#' + top.id : '') +
+                    (typeof top.className === 'string' && top.className ? '.' + top.className.trim().split(/\s+/).slice(0, 3).join('.') : '');
+            }
+        }
+        return '';
+    }
     function ensureControl() {
         if (!document.body) return;
         if (!control) control = buildControl();
+        // Reddit can swap out the page's <head> when moving between feeds.
+        if (uiStyle && !uiStyle.isConnected) (document.head || document.documentElement).appendChild(uiStyle);
+        // On custom feeds one of Reddit's rules hides plain <div>s in the sort
+        // row, and wins over a stylesheet rule of ours even with !important.
+        // An inline !important declaration outranks it.
+        if (control.style.getPropertyPriority('display') !== 'important') control.style.setProperty('display', 'inline-flex', 'important');
         // Not on a single post's page: the sort menu there is for comments.
         if (onPostPage()) {
             if (ownBar) { if (bar === ownBar) resetBar(); ownBar.remove(); ownBar = null; }
@@ -1160,33 +1363,49 @@ button[${MARK}]:hover,
         }
         const dds = sortDropdowns().filter(d => d.getClientRects().length > 0);   // shown ones only
         const anchor = dds[dds.length - 1];
-        const feed = anchor ? null : document.querySelector('shreddit-feed');
-        if (anchor && ownBar) { if (bar === ownBar) resetBar(); ownBar.remove(); ownBar = null; }
-        if (!anchor && feed && document.querySelectorAll('shreddit-post').length >= MIN_POSTS) {
-            // A feed with no sort row of Reddit's (some custom feeds): the
-            // Heat menu gets a row of its own above the posts.
-            if (!ownBar) { ownBar = document.createElement('div'); ownBar.id = 'rhp-ownbar'; ownBar.setAttribute(BAR, ''); }
-            if (ownBar.nextElementSibling !== feed) feed.before(ownBar);
-            if (bar !== ownBar) { resetBar(); ownBar.setAttribute(BAR, ''); bar = ownBar; barKey = ownBar; }
-            if (control.parentElement !== ownBar) ownBar.appendChild(control);
-            control.style.marginRight = '';
-            control.classList.remove('rhp-floating');
-            measureSticky();
-            syncSticky();
-        } else if (anchor) {
+        const path = location.pathname;
+        const enough = document.querySelectorAll('shreddit-post').length >= MIN_POSTS;
+        let own = !anchor || ownPath === path;
+        if (!own) {
+            if (ownBar) { if (bar === ownBar) resetBar(); ownBar.remove(); ownBar = null; }
             const row = findBar(dds);
             if (row) {
                 if (control.parentElement !== row || row.lastElementChild !== control) row.appendChild(control);
+                syncRowFont(dds);
+                alignRow();
                 insetControl(dds[0]);
                 measureSticky();
                 syncSticky();
             } else if (anchor.nextElementSibling !== control) anchor.after(control);
             control.classList.remove('rhp-floating');
-        } else {
-            const feedPage = document.querySelectorAll('shreddit-post').length >= MIN_POSTS;
-            if (!feedPage) { control.remove(); return; }
-            if (control.parentElement !== document.body) document.body.appendChild(control);
-            control.classList.add('rhp-floating');
+            // Reddit's row took the button somewhere it cannot be seen (a
+            // hidden, clipped or covered part of the page): on this feed, use
+            // a row of our own instead. Judged over a few passes, so a menu
+            // that is briefly open over the button does not count.
+            const why = enough ? controlHidden() : '';
+            if (why) { if (++unseen >= 3) { ownPath = path; own = true; } else setTimeout(schedule, 400); }
+            else unseen = 0;
+        }
+        if (own) {
+            const feed = document.querySelector('shreddit-feed') ||
+                document.querySelector('shreddit-post')?.closest('article')?.parentElement;
+            if (feed && enough && feed !== document.body) {
+                // No usable sort row of Reddit's (some custom feeds): the Heat
+                // menu gets a row of its own above the posts.
+                if (!ownBar) { ownBar = document.createElement('rhp-bar'); ownBar.id = 'rhp-ownbar'; }
+                if (ownBar.nextElementSibling !== feed) feed.before(ownBar);
+                if (bar !== ownBar) { resetBar(); ownBar.setAttribute(BAR, ''); bar = ownBar; barKey = ownBar; }
+                syncRowFont();
+                if (control.parentElement !== ownBar) ownBar.appendChild(control);
+                control.style.marginRight = '';
+                control.classList.remove('rhp-floating');
+                measureSticky();
+                syncSticky();
+            } else if (!anchor) {
+                if (!enough) { control.remove(); return; }
+                if (control.parentElement !== document.body) document.body.appendChild(control);
+                control.classList.add('rhp-floating');
+            }
         }
         syncControl();
     }
