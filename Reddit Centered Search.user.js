@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.8
+// @version      0.1.9
 // @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -69,11 +69,20 @@
     const SOURCE = document.currentScript && document.currentScript.src ? document.currentScript.src.replace(/^.*(?=\?)/, 'Proxygen ') : 'an extension';
 
     // --- Status bar (Home Screen app on iPad / iPhone only) --------------------
-    const VERSION = '0.1.8';
+    const VERSION = '0.1.9';
     const touch = navigator.maxTouchPoints > 0;
     const mode = ['standalone', 'fullscreen', 'minimal-ui'].find(m => window.matchMedia('(display-mode: ' + m + ')').matches) || 'browser';
     const homeScreenApp = touch && (navigator.standalone === true || mode !== 'browser');
     const setAll = (el, css) => { for (const k in css) el.style.setProperty(k, css[k], 'important'); };
+    // Ordinary tags, not made-up ones: pages commonly hide custom elements that
+    // were never defined (:not(:defined)), which left all of this invisible.
+    // Not <div>s either: page-level rules hide some of those.
+    const make = (tag, id) => {
+        const el = document.createElement(tag);
+        el.id = id;
+        setAll(el, { visibility: 'visible', opacity: '1', transform: 'none', 'clip-path': 'none', 'max-width': 'none', 'max-height': 'none', 'min-height': '0' });
+        return el;
+    };
     let strip = null, stripLook = '';
 
     function solid(el) {
@@ -109,15 +118,15 @@
     function syncStatusBar() {
         if (!homeScreenApp || !document.querySelector('header')) return;
         if (!strip) {
-            strip = document.createElement('rcs-statusbar');   // not a <div>: page-level rules hide some of those
+            strip = make('aside', 'rcs-statusbar');
             strip.setAttribute('aria-hidden', 'true');
             setAll(strip, {
                 display: 'block', position: 'fixed', top: '0', left: '0', right: '0', height: '11px',
                 margin: '0', padding: '0', border: '0', 'z-index': '2147483646', 'pointer-events': 'none',
                 '-webkit-background-clip': 'text', 'background-clip': 'text',
             });
-            const back = document.createElement('rcs-statusbar-back');
-            setAll(back, { display: 'block', position: 'absolute', top: '-80px', left: '0', right: '0', 'pointer-events': 'none' });
+            const back = make('p', 'rcs-statusbar-back');
+            setAll(back, { display: 'block', margin: '0', padding: '0', position: 'absolute', top: '-80px', left: '0', right: '0', 'pointer-events': 'none' });
             strip.appendChild(back);
         }
         const look = headerLook();
@@ -141,13 +150,13 @@
     function note() {
         if (noteOff || !document.body) return;
         if (!noteEl) {
-            noteEl = document.createElement('rcs-note');
+            noteEl = make('aside', 'rcs-note');
             setAll(noteEl, {
                 display: 'block', position: 'fixed', left: '12px', right: '12px', top: '140px', 'z-index': '2147483647',
                 'padding-top': 'env(safe-area-inset-top, 0px)', background: '#e25a00', color: '#fff', 'border-radius': '10px',
             });
-            const text = document.createElement('rcs-note-text');
-            setAll(text, { display: 'block', padding: '10px 12px', font: '13px/1.45 ui-monospace, Menlo, monospace', 'white-space': 'pre-wrap', 'overflow-wrap': 'anywhere' });
+            const text = make('p', 'rcs-note-text');
+            setAll(text, { display: 'block', margin: '0', color: '#fff', padding: '10px 12px', font: '13px/1.45 ui-monospace, Menlo, monospace', 'white-space': 'pre-wrap', 'overflow-wrap': 'anywhere' });
             noteEl.appendChild(text);
             noteEl.addEventListener('click', () => {
                 noteOff = true;
