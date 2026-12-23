@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.13
+// @version      0.1.14
 // @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -123,12 +123,29 @@
         if (!strip.isConnected) document.documentElement.appendChild(strip);
     }
 
+    // iPad: keep the page below the status bar. Reddit asks for the whole screen
+    // (viewport-fit=cover), which tells the system not to move the page out of
+    // the way. The page normally starts below the status bar regardless, but
+    // sometimes in portrait it does not, and then the header is half hidden with
+    // no way to scroll to it. With "contain" the system makes room itself.
+    const iPad = Math.min(screen.width, screen.height) >= 700;
+    function keepBelowStatusBar() {
+        for (const meta of document.querySelectorAll('meta[name="viewport"]')) {
+            const now = meta.content;
+            const want = /viewport-fit\s*=/i.test(now)
+                ? now.replace(/viewport-fit\s*=\s*[^,;\s]*/gi, 'viewport-fit=contain')
+                : now + (now.trim() ? ', ' : '') + 'viewport-fit=contain';
+            if (want !== now) meta.content = want;
+        }
+    }
+
     // Not held back while the page is hidden or over-scrolled, like the rest of
     // this script is: a fixed strip moves nothing.
     if (homeScreenApp) {
-        syncStatusBar();
-        document.addEventListener('DOMContentLoaded', syncStatusBar);
-        setInterval(syncStatusBar, 1000);
+        const tick = () => { if (iPad) keepBelowStatusBar(); syncStatusBar(); };
+        tick();
+        document.addEventListener('DOMContentLoaded', tick);
+        setInterval(tick, 1000);
     }
 })();
 
