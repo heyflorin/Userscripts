@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.9
+// @version      0.1.10
 // @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -57,19 +57,13 @@
     'use strict';
 
     const root = document.documentElement;
-    const alive = (name) => {
-        root.removeAttribute('data-' + name + '-alive');
-        document.dispatchEvent(new Event(name + ':ping'));
-        return root.hasAttribute('data-' + name + '-alive');
-    };
-    if (!root || alive('rcsb')) return;
+    if (!root) return;
+    root.removeAttribute('data-rcsb-alive');
+    document.dispatchEvent(new Event('rcsb:ping'));
+    if (root.hasAttribute('data-rcsb-alive')) return;
     document.addEventListener('rcsb:ping', () => root.setAttribute('data-rcsb-alive', ''));
-    const OTHER = alive('rcs');
-    const BY_TAG = !!(document.currentScript && document.currentScript.src);
-    const SOURCE = document.currentScript && document.currentScript.src ? document.currentScript.src.replace(/^.*(?=\?)/, 'Proxygen ') : 'an extension';
 
     // --- Status bar (Home Screen app on iPad / iPhone only) --------------------
-    const VERSION = '0.1.9';
     const touch = navigator.maxTouchPoints > 0;
     const mode = ['standalone', 'fullscreen', 'minimal-ui'].find(m => window.matchMedia('(display-mode: ' + m + ')').matches) || 'browser';
     const homeScreenApp = touch && (navigator.standalone === true || mode !== 'browser');
@@ -93,30 +87,22 @@
     // What the header looks like: its colour, and how far down the screen its
     // painted part starts (below the status bar, if the page runs under it).
     function headerLook() {
-        const root = document.documentElement;
         const header = document.querySelector('header');
-        let colour = '', from = '', top = 0;
+        let colour = '', top = 0;
         for (let n = header && (header.querySelector('nav') || header); n; n = n.parentElement) {
             const c = solid(n);
             if (!c) continue;
             colour = c;
-            from = n.localName;
             if (n !== root && n !== document.body) top = n.getBoundingClientRect().top;
             break;
         }
         // Painted some other way (a pseudo-element, a sibling): Reddit's page colour.
-        if (!colour) {
-            colour = getComputedStyle(root).getPropertyValue('--color-neutral-background').trim();
-            from = 'variable';
-        }
-        if (!colour) {
-            colour = root.classList.contains('theme-light') ? '#ffffff' : '#0e1113';
-            from = 'default';
-        }
-        return { colour, from, top: top > 0 && top < 80 ? Math.ceil(top) : 0 };
+        colour = colour || getComputedStyle(root).getPropertyValue('--color-neutral-background').trim() ||
+            (root.classList.contains('theme-light') ? '#ffffff' : '#0e1113');
+        return { colour, top: top > 0 && top < 80 ? Math.ceil(top) : 0 };
     }
     function syncStatusBar() {
-        if (!homeScreenApp || !document.querySelector('header')) return;
+        if (!document.querySelector('header')) return;
         if (!strip) {
             strip = make('aside', 'rcs-statusbar');
             strip.setAttribute('aria-hidden', 'true');
@@ -142,64 +128,12 @@
         if (!strip.isConnected) document.documentElement.appendChild(strip);
     }
 
-    // TEMPORARY: what this device reports, on screen, to be screenshotted.
-    // Tap it to dismiss it for good. Nothing is sent anywhere.
-    const NOTE_KEY = 'rcs-note-' + VERSION;
-    let noteEl = null, noteOff = false;
-    try { noteOff = !!localStorage.getItem(NOTE_KEY); } catch (e) { /* shown each time */ }
-    function note() {
-        if (noteOff || !document.body) return;
-        if (!noteEl) {
-            noteEl = make('aside', 'rcs-note');
-            setAll(noteEl, {
-                display: 'block', position: 'fixed', left: '12px', right: '12px', top: '140px', 'z-index': '2147483647',
-                'padding-top': 'env(safe-area-inset-top, 0px)', background: '#e25a00', color: '#fff', 'border-radius': '10px',
-            });
-            const text = make('p', 'rcs-note-text');
-            setAll(text, { display: 'block', margin: '0', color: '#fff', padding: '10px 12px', font: '13px/1.45 ui-monospace, Menlo, monospace', 'white-space': 'pre-wrap', 'overflow-wrap': 'anywhere' });
-            noteEl.appendChild(text);
-            noteEl.addEventListener('click', () => {
-                noteOff = true;
-                try { localStorage.setItem(NOTE_KEY, '1'); } catch (e) { /* this page only */ }
-                noteEl.remove();
-            });
-        }
-        if (!noteEl.isConnected) document.body.appendChild(noteEl);
-        const n = Math.round, vv = window.visualViewport, look = headerLook();
-        const box = el => { if (!el) return 'none'; const r = el.getBoundingClientRect(); return n(r.left) + ',' + n(r.top) + ' ' + n(r.width) + 'x' + n(r.height); };
-        const header = document.querySelector('header');
-        const chain = [];
-        for (let e = header && (header.querySelector('nav') || header); e && e !== document.body && chain.length < 7; e = e.parentElement) {
-            const cs = getComputedStyle(e);
-            chain.push(e.localName + ' ' + cs.position + ' [' + box(e) + '] bg ' + cs.backgroundColor + (cs.backdropFilter && cs.backdropFilter !== 'none' ? ' blur' : ''));
-        }
-        const metas = Array.from(document.querySelectorAll('meta[name="viewport"], meta[name^="apple-mobile"], meta[name="theme-color"]'))
-            .map(m => m.name + '=' + m.content).join(' | ');
-        const lines = [
-            'Status bar check, Centered Search ' + VERSION + ' (screenshot this, then tap to close)',
-            'loaded from ' + SOURCE + ', another copy already running: ' + (OTHER ? 'YES' : 'no'),
-            'app: standalone=' + navigator.standalone + ' mode=' + mode + ' touch=' + navigator.maxTouchPoints + ' -> ' + (homeScreenApp ? 'yes' : 'NO'),
-            'page top ' + (vv ? vv.pageTop : '?') + ' scroll ' + scrollY + ' hidden ' + document.hidden + (problem ? ' PROBLEM ' + problem : ''),
-            'window ' + innerWidth + 'x' + innerHeight + ' screen ' + screen.width + 'x' + screen.height + ' view ' + (vv ? n(vv.width) + 'x' + n(vv.height) + ' at ' + n(vv.offsetTop) + ' x' + vv.scale.toFixed(2) : '?') +
-                ' safe-top ' + getComputedStyle(noteEl).paddingTop,
-            'colour ' + look.colour + ' from ' + look.from + ', header paint starts ' + look.top,
-            'strip ' + (strip && strip.isConnected ? box(strip) + ' back ' + box(strip.firstChild) : 'none'),
-            ...chain,
-            metas,
-        ].join('\n');
-        if (noteEl.firstChild.textContent !== lines) noteEl.firstChild.textContent = lines;
-    }
-
     // Not held back while the page is hidden or over-scrolled, like the rest of
-    // this script is: a fixed strip moves nothing, and an app whose page starts
-    // below the status bar may report being over-scrolled all the time.
-    let problem = '';
-    const attempt = (fn) => { try { fn(); } catch (e) { problem = fn.name + ': ' + e; } };
-    const tick = () => { attempt(syncStatusBar); attempt(note); };
-    if (touch || BY_TAG) {
-        tick();
-        document.addEventListener('DOMContentLoaded', tick);
-        setInterval(tick, 1000);
+    // this script is: a fixed strip moves nothing.
+    if (homeScreenApp) {
+        syncStatusBar();
+        document.addEventListener('DOMContentLoaded', syncStatusBar);
+        setInterval(syncStatusBar, 1000);
     }
 })();
 
