@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.40
+// @version      0.4.43
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -86,6 +86,22 @@
 
 (function () {
     'use strict';
+
+    // One copy per page. The extension can inject the script a second time
+    // into a page that already runs it (seen on iPad: two Heat buttons in the
+    // sort row, each copy adding its own). A new copy asks whether one is
+    // already at work - a live copy answers at once by marking <html> - and
+    // if so does nothing. A copy that has died cannot answer, so its
+    // successor takes over and clears away what it left (see ensureControl).
+    {
+        const root = document.documentElement;
+        if (root) {
+            root.removeAttribute('data-rhp-alive');
+            document.dispatchEvent(new Event('rhp:ping'));
+            if (root.hasAttribute('data-rhp-alive')) return;
+        }
+        document.addEventListener('rhp:ping', () => document.documentElement.setAttribute('data-rhp-alive', ''));
+    }
 
     const MIN_POSTS = 4;     // need this many posts before a ranking means anything
     const FLOOR = 0;         // 0 = tint every post; e.g. 0.5 leaves the lower half grey
@@ -535,7 +551,7 @@ button[${MARK}]:hover,
         }
         // Tell the Multi Column grid to lay out again.
         if (changed) document.dispatchEvent(new CustomEvent('rhp:order'));
-        if (unscored) setTimeout(schedule, 300);
+        if (unscored) retry(300);
         syncRerank();
     }
 
@@ -681,7 +697,31 @@ button[${MARK}]:hover,
         }
         return any;
     }
+    // iOS rubber-bands the whole page when you scroll past the top (a fling
+    // back up, pull-to-refresh): scrollY goes negative and Safari animates it
+    // back. If the page's layout changes while that is in flight, Safari can
+    // drop the animation and leave the page resting below the top - a blank
+    // band above Reddit's header that only a reload cleared. Arriving at the
+    // top is exactly when this script used to write layout (the row un-sticks,
+    // its margins are re-measured), so nothing here touches the page while it
+    // is over-scrolled; the work is done once the bounce has finished.
+    const bouncing = () => {
+        const v = window.visualViewport;
+        return window.scrollY < 0 || (!!v && v.pageTop < 0);
+    };
+    let bounceTimer = 0;
+    function afterBounce() {
+        if (bounceTimer) return;
+        bounceTimer = setTimeout(() => {
+            bounceTimer = 0;
+            if (bouncing()) { afterBounce(); return; }
+            measureSticky();
+            syncSticky();
+            schedule();
+        }, 150);
+    }
     function measureSticky() {
+        if (bouncing()) { afterBounce(); return; }
         if (!bar || !bar.isConnected) { stickTop = Infinity; return; }
         stickHeader = headerBottom();
         if (!stickBg) stickBg = pageBackground(bar);
@@ -946,6 +986,7 @@ button[${MARK}]:hover,
     }
     function syncSticky() {
         stickRaf = 0;
+        if (bouncing()) { afterBounce(); return; }
         if (stickMode === 'css') {
             if (!bar || !bar.isConnected || !stickEl) return;
             const past = Number.isFinite(stickTop) ? window.scrollY + stickHeader - stickTop : -1;
@@ -1174,8 +1215,11 @@ button[${MARK}]:hover,
         const seg = control.querySelector('.rhp-seg');
         seg.classList.toggle('rhp-off', !S.sort);
         for (const b of seg.querySelectorAll('button')) {
-            b.setAttribute('aria-checked', String(b.getAttribute('data-by') === by));
-            b.setAttribute('aria-disabled', String(!S.sort));
+            // (Only written when different: a write of the same value still
+            // counts as a change to the page.)
+            const checked = String(b.getAttribute('data-by') === by), disabled = String(!S.sort);
+            if (b.getAttribute('aria-checked') !== checked) b.setAttribute('aria-checked', checked);
+            if (b.getAttribute('aria-disabled') !== disabled) b.setAttribute('aria-disabled', disabled);
         }
         control.classList.toggle('rhp-on', S.sort);
         control.classList.toggle('rhp-dark', isDark());
@@ -1303,7 +1347,7 @@ button[${MARK}]:hover,
     // community or custom-feed banner) are left where they are.
     const ROW_GAP = 8;
     function alignRow() {
-        if (!bar || !bar.isConnected || bar === ownBar || stuck || stickShown || window.scrollY > 1) return;
+        if (!bar || !bar.isConnected || bar === ownBar || stuck || stickShown || window.scrollY > 1 || bouncing()) return;
         const r = bar.getBoundingClientRect();
         if (r.width <= 0) return;
         const off = r.top - (headerBottom() + ROW_GAP);
@@ -1396,6 +1440,10 @@ button[${MARK}]:hover,
     function ensureControl() {
         if (!document.body) return;
         if (!control) control = buildControl();
+        // A Heat button that is not ours: left by an earlier copy of the script.
+        for (const other of document.querySelectorAll('#rhp-control, #rhp-ownbar')) {
+            if (other !== control && other !== ownBar) other.remove();
+        }
         // Reddit can swap out the page's <head> when moving between feeds.
         if (uiStyle && !uiStyle.isConnected) (document.head || document.documentElement).appendChild(uiStyle);
         // On custom feeds one of Reddit's rules hides plain <div>s in the sort
@@ -1459,6 +1507,7 @@ button[${MARK}]:hover,
     // --- the pass ------------------------------------------------------------
 
     function update() {
+        if (bouncing()) { afterBounce(); return; }   // no page writes mid-bounce
         const posts = Array.from(document.querySelectorAll('shreddit-post'));
         const dark = isDark();
         let missing = false;
@@ -1513,17 +1562,34 @@ button[${MARK}]:hover,
 
         // A post that has no shadow root at all yet can't be watched, so keep
         // looking, slowly, until every post has its pills.
-        if (missing) setTimeout(schedule, 1500);
+        if (missing) retry(1500);
     }
 
-    let timer = 0;
-    function schedule() {
+    // schedule(): something on the page changed. retry(): nothing changed, the
+    // script just wants another look (a post without its pills yet, a
+    // subreddit size still being fetched). Retries back off - 1.5s, 3s, 6s...
+    // up to 30s - until the page really changes again: a post that never
+    // gets its pills used to keep a full pass running every 1.5s for as long
+    // as the tab stayed open, and nothing runs while the tab is hidden.
+    let timer = 0, backoff = 1;
+    function arm() {
         if (timer) return;
         timer = setTimeout(() => {
             timer = 0;
+            if (document.hidden) return;      // picked up again on visibilitychange
             update();
         }, 200);
     }
+    function schedule() {
+        backoff = 1;
+        arm();
+    }
+    function retry(ms) {
+        const wait = Math.min(ms * backoff, 30000);
+        backoff = Math.min(backoff * 2, 64);
+        setTimeout(arm, wait);
+    }
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
 
     function isPostNode(node) {
         return node.nodeType === 1 &&

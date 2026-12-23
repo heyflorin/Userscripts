@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Multi Column
 // @namespace    https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
-// @version      0.3.44
+// @version      0.3.45
 // @description  Multi column layout for reddit redesign (with SPA nav support)
 // @author       Can Altıparmak
 // @homepageURL  https://gist.github.com/c6p/463892bb243f611f2a3cfa4268c6435e
@@ -14,6 +14,11 @@
 // ==/UserScript==
 /* jshint esversion: 6 */
 
+// --- 0.3.45 ------------------------------------------------------------------
+// iOS: a page left resting below the top (blank band above the header) is now
+// freed by the watchdog too, retrying every second, not only by the one-shot
+// heal after a scroll/touch event.
+//
 // --- 0.3.44 ------------------------------------------------------------------
 // Two columns at narrower widths: at 115% page zoom the feed came out a single
 // column after a reload. Two columns now need only 300px cards (648px of
@@ -614,7 +619,7 @@
     let lastParentPageTop = 0;   // the feed's top in page coordinates, as of the last layout
 
     // --- Diagnostics ---------------------------------------------------------
-    const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.44';
+    const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.45';
     let lastStatus = '';
     const report = function(status) {
         if (status === lastStatus) return;
@@ -1626,9 +1631,12 @@
         healTimer = setTimeout(() => {
             healTimer = null;
             if (touchActive || !overscrolledTop()) return;
-            window.scrollTo(0, 1);
-            requestAnimationFrame(() => window.scrollTo(0, 0));
+            healOverscroll();
         }, 400);
+    };
+    const healOverscroll = function() {
+        window.scrollTo(0, 1);
+        requestAnimationFrame(() => window.scrollTo(0, 0));
     };
     window.addEventListener('touchstart', () => { touchActive = true; }, { passive: true });
     window.addEventListener('touchend', () => { touchActive = false; scheduleOverscrollHeal(); }, { passive: true });
@@ -2126,8 +2134,18 @@
 
     // Watchdog: a cheap once-a-second check (skipped while the tab is hidden)
     // for any state that used to need a scroll or a refresh to recover from.
+    // (0.3.45) The one-shot heal above only runs after a scroll or touch
+    // event. A page left resting below the top with no further event - or one
+    // the first jiggle did not free - stayed that way until a reload, so the
+    // watchdog keeps trying for as long as the page is still stranded.
+    let strandedTicks = 0;
     const watchdog = function() {
         if (document.hidden) return;
+        if (overscrolledTop() && !touchActive) {
+            if (++strandedTicks >= 2) healOverscroll();
+            return;                 // and no layout work while stranded
+        }
+        strandedTicks = 0;
         if (location.pathname !== currentPath) { onNavigate(); return; }
         if (!parent || !parent.isConnected) {
             // Only when there is a feed to find: on feed-less pages (a post)
