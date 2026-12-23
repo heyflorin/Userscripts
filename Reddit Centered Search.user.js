@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.12
+// @version      0.1.13
 // @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -275,14 +275,16 @@
     // for a moment. Taking that at face value would drop the arrow back to its
     // original spot and then move it out again. So the handle's resting place is
     // remembered for each sidebar state (also for the next visit), and used until
-    // the handle is back.
+    // the handle is back. An auto-hiding sidebar that is only peeking out still
+    // counts as collapsed, so the leftmost resting place is the one remembered.
     const DOUBT_MS = 800;       // a missing handle is believed after this long
     const REST_MS = 400;        // unmoved for this long, the handle is at rest
-    const REST_KEY = 'rcs-handle-rest';
+    const REST_KEY = 'rcs-handle-rest-2';
     let rest = {};
     try { rest = JSON.parse(localStorage.getItem(REST_KEY)) || {}; } catch (e) { /* start empty */ }
     let lastEdge = null, lastState = '', movedAt = 0;   // the handle at the last look
     let wasNear = false, doubtSince = 0;
+    let lastWidth = 0, trustUntil = 0;                  // the window's width at the last look
     const sidebarState = () => document.querySelector('.flex-nav-expanded') ? 'expanded'
         : document.querySelector('.flex-nav-collapsed') ? 'collapsed' : 'unknown';
 
@@ -303,11 +305,11 @@
         // The handle straddles the sidebar's edge, so its right side is the
         // furthest point of both. (The sidebar's own box is not a safe guide to
         // its width: it can stay wide while collapsed.)
-        let edge = -Infinity, near = false;
+        let edge = -Infinity, handleLeft = 0, near = false;
         for (const h of document.querySelectorAll('button[id^="flex-nav-"]')) {
             const b = h.getBoundingClientRect();
             if (b.width <= 0 || b.height <= 0 || getComputedStyle(h).visibility === 'hidden') continue;
-            edge = Math.max(edge, b.right);
+            if (b.right > edge) { edge = b.right; handleLeft = b.left; }
             if (b.top < a.bottom + GAP && b.bottom > a.top - GAP) near = true;
         }
         // Reddit's own sidebar starts below the header and covers nothing.
@@ -316,11 +318,19 @@
             if (b.width > 0 && b.top < a.bottom - 1 && b.bottom > a.top + 1) near = true;
         }
         const now = performance.now(), state = sidebarState();
+        // The window changed width (rotated, split view): Reddit may swap the
+        // sidebar for a menu button, so a handle that is gone really is gone.
+        if (window.innerWidth !== lastWidth) {
+            lastWidth = window.innerWidth;
+            trustUntil = now + DOUBT_MS;
+            doubtSince = 0;
+        }
         const lowest = Math.min(...Object.values(rest));
         const seen = edge !== -Infinity;
-        // Further left than ever is only suspect once this state's own spot is
-        // known: the first collapse always is, and the arrow must not wait for it.
-        const doubtful = wasNear && (!seen || !near || (state in rest && edge < lowest - 2));
+        // Further left than ever is only suspect when it is (nearly) off the
+        // screen too; otherwise the sidebar has simply closed.
+        const misplaced = lowest !== Infinity && edge < lowest - 2 && handleLeft < 8;
+        const doubtful = wasNear && now >= trustUntil && (!seen || !near || misplaced);
         if (doubtful && !doubtSince) doubtSince = now;
         if (!doubtful) doubtSince = 0;
         if (doubtful && now - doubtSince < DOUBT_MS) {
@@ -332,7 +342,7 @@
             if (edge !== lastEdge || state !== lastState) {
                 lastEdge = edge; lastState = state; movedAt = now;
                 follow(REST_MS + 100);                              // still moving: keep following
-            } else if (near && now - movedAt >= REST_MS && rest[state] !== edge) {
+            } else if (near && now - movedAt >= REST_MS && !(rest[state] <= edge)) {
                 rest[state] = edge;
                 try { localStorage.setItem(REST_KEY, JSON.stringify(rest)); } catch (e) { /* this page only */ }
             }
@@ -340,6 +350,24 @@
         wasNear = seen ? near : near && doubtful && now - doubtSince < DOUBT_MS;
         const home = a.left - arrowShift;                           // where Reddit put it
         putArrow(near ? Math.ceil(Math.max(0, edge + GAP - home)) : 0);
+        if (near && seen && state !== 'expanded' && edge > Math.min(...Object.values(rest)) + 2) watchPeek();
+    }
+
+    // While the sidebar peeks out, look at the handle on every frame: it hides
+    // again by itself, and nothing on the page has to announce that.
+    let peekRaf = 0;
+    function watchPeek() {
+        if (peekRaf) return;
+        peekRaf = requestAnimationFrame(() => {
+            peekRaf = 0;
+            let edge = -Infinity;
+            for (const h of document.querySelectorAll('button[id^="flex-nav-"]')) {
+                const b = h.getBoundingClientRect();
+                if (b.width > 0 && b.height > 0) edge = Math.max(edge, b.right);
+            }
+            if (edge === lastEdge) watchPeek();
+            else { sync(); follow(700); }
+        });
     }
 
     // Reddit fills the header in as you move between pages: place a new arrow
@@ -426,7 +454,9 @@
     document.addEventListener('visibilitychange', () => follow(300));
     document.addEventListener('click', () => follow(700), true);   // the sidebar toggle and its animation
     document.addEventListener('keydown', () => follow(700), true);
-    document.addEventListener('transitionrun', (e) => { if (sidebarParts.includes(e.target)) follow(700); }, true);
+    document.addEventListener('transitionrun', (e) => {
+        if (sidebarParts.includes(e.target) || e.target.closest?.('#left-sidebar-container, div[id^="flex-left-nav-"]')) follow(700);
+    }, true);
     setInterval(() => { if (!document.hidden) sync(); }, 1000);
 
     // From before the first paint until the page has settled.
