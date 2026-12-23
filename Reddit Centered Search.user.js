@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.5
+// @version      0.1.6
 // @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -258,54 +258,115 @@
     }
 
     // --- Status bar (Home Screen app on iPad / iPhone only) --------------------
-    const homeScreenApp = navigator.maxTouchPoints > 0 &&
-        (navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches);
-    let strip = null, stripColour = '';
+    const VERSION = '0.1.6';
+    const touch = navigator.maxTouchPoints > 0;
+    const mode = ['standalone', 'fullscreen', 'minimal-ui'].find(m => window.matchMedia('(display-mode: ' + m + ')').matches) || 'browser';
+    const homeScreenApp = touch && (navigator.standalone === true || mode !== 'browser');
+    const setAll = (el, css) => { for (const k in css) el.style.setProperty(k, css[k], 'important'); };
+    let strip = null, stripLook = '';
 
     function solid(el) {
         const c = getComputedStyle(el).backgroundColor;
-        const m = /^rgba?\(([^)]+)\)$/.exec(c);
-        if (!m) return '';
-        const [r, g, b, a = '1'] = m[1].split(/[\s,/]+/);
-        return parseFloat(a) >= 0.75 ? 'rgb(' + r + ', ' + g + ', ' + b + ')' : '';
+        const m = /^rgba\((?:[^,]+,){3}\s*([\d.]+)\s*\)$/.exec(c) || /\/\s*([\d.]+)\s*\)$/.exec(c);
+        return !c || c === 'transparent' || (m && parseFloat(m[1]) < 0.75) ? '' : c;
     }
-    // The header's colour: its own, or that of whatever it is drawn on.
-    function headerColour() {
+    // What the header looks like: its colour, and how far down the screen its
+    // painted part starts (below the status bar, if the page runs under it).
+    function headerLook() {
+        const root = document.documentElement;
         const header = document.querySelector('header');
-        if (!header) return '';
-        const inner = header.querySelector('nav');
-        for (let n = inner || header; n; n = n.parentElement) {
+        let colour = '', from = '', top = 0;
+        for (let n = header && (header.querySelector('nav') || header); n; n = n.parentElement) {
             const c = solid(n);
-            if (c) return c;
+            if (!c) continue;
+            colour = c;
+            from = n.localName;
+            if (n !== root && n !== document.body) top = n.getBoundingClientRect().top;
+            break;
         }
-        return '';
+        // Painted some other way (a pseudo-element, a sibling): Reddit's page colour.
+        if (!colour) {
+            colour = getComputedStyle(root).getPropertyValue('--color-neutral-background').trim();
+            from = 'variable';
+        }
+        if (!colour) {
+            colour = root.classList.contains('theme-light') ? '#ffffff' : '#0e1113';
+            from = 'default';
+        }
+        return { colour, from, top: top > 0 && top < 80 ? Math.ceil(top) : 0 };
     }
     function syncStatusBar() {
-        if (!homeScreenApp) return;
-        const colour = headerColour() || stripColour;
-        if (!colour) return;
+        if (touch) note();
+        if (!homeScreenApp || !document.querySelector('header')) return;
         if (!strip) {
             strip = document.createElement('rcs-statusbar');   // not a <div>: page-level rules hide some of those
             strip.setAttribute('aria-hidden', 'true');
-            const set = (el, css) => { for (const k in css) el.style.setProperty(k, css[k], 'important'); };
-            set(strip, {
+            setAll(strip, {
                 display: 'block', position: 'fixed', top: '0', left: '0', right: '0', height: '11px',
                 margin: '0', padding: '0', border: '0', 'z-index': '2147483646', 'pointer-events': 'none',
                 '-webkit-background-clip': 'text', 'background-clip': 'text',
             });
             const back = document.createElement('rcs-statusbar-back');
-            set(back, {
-                display: 'block', position: 'absolute', bottom: '100%', left: '0', right: '0', height: '80px',
-                'pointer-events': 'none',
-            });
+            setAll(back, { display: 'block', position: 'absolute', top: '-80px', left: '0', right: '0', 'pointer-events': 'none' });
             strip.appendChild(back);
         }
-        if (colour !== stripColour) {
-            stripColour = colour;
-            strip.style.setProperty('background-color', colour, 'important');
-            strip.firstChild.style.setProperty('background-color', colour, 'important');
+        const look = headerLook();
+        const key = look.colour + '|' + look.top;
+        if (key !== stripLook) {
+            stripLook = key;
+            strip.style.setProperty('background-color', look.colour, 'important');
+            setAll(strip.firstChild, {
+                'background-color': look.colour,
+                height: 'calc(80px + max(' + look.top + 'px, env(safe-area-inset-top, 0px)))',
+            });
         }
         if (!strip.isConnected) document.documentElement.appendChild(strip);
+    }
+
+    // TEMPORARY: what this device reports, on screen, to be screenshotted.
+    // Tap it to dismiss it for good. Nothing is sent anywhere.
+    const NOTE_KEY = 'rcs-note-' + VERSION;
+    let noteEl = null, noteOff = false;
+    try { noteOff = !!localStorage.getItem(NOTE_KEY); } catch (e) { /* shown each time */ }
+    function note() {
+        if (noteOff || !document.body || !document.querySelector('header')) return;
+        if (!noteEl) {
+            noteEl = document.createElement('rcs-note');
+            setAll(noteEl, {
+                display: 'block', position: 'fixed', left: '12px', right: '12px', bottom: '24px', 'z-index': '2147483647',
+                'padding-top': 'env(safe-area-inset-top, 0px)', background: '#e25a00', color: '#fff', 'border-radius': '10px',
+            });
+            const text = document.createElement('rcs-note-text');
+            setAll(text, { display: 'block', padding: '10px 12px', font: '13px/1.45 ui-monospace, Menlo, monospace', 'white-space': 'pre-wrap', 'overflow-wrap': 'anywhere' });
+            noteEl.appendChild(text);
+            noteEl.addEventListener('click', () => {
+                noteOff = true;
+                try { localStorage.setItem(NOTE_KEY, '1'); } catch (e) { /* this page only */ }
+                noteEl.remove();
+            });
+        }
+        if (!noteEl.isConnected) document.documentElement.appendChild(noteEl);
+        const n = Math.round, vv = window.visualViewport, look = headerLook();
+        const box = el => { if (!el) return 'none'; const r = el.getBoundingClientRect(); return n(r.left) + ',' + n(r.top) + ' ' + n(r.width) + 'x' + n(r.height); };
+        const header = document.querySelector('header');
+        const chain = [];
+        for (let e = header.querySelector('nav') || header; e && e !== document.body && chain.length < 7; e = e.parentElement) {
+            const cs = getComputedStyle(e);
+            chain.push(e.localName + ' ' + cs.position + ' [' + box(e) + '] bg ' + cs.backgroundColor + (cs.backdropFilter && cs.backdropFilter !== 'none' ? ' blur' : ''));
+        }
+        const metas = Array.from(document.querySelectorAll('meta[name="viewport"], meta[name^="apple-mobile"], meta[name="theme-color"]'))
+            .map(m => m.name + '=' + m.content).join(' | ');
+        const lines = [
+            'Status bar check, Centered Search ' + VERSION + ' (screenshot this, then tap to close)',
+            'app: standalone=' + navigator.standalone + ' mode=' + mode + ' touch=' + navigator.maxTouchPoints + ' -> ' + (homeScreenApp ? 'yes' : 'NO'),
+            'window ' + innerWidth + 'x' + innerHeight + ' screen ' + screen.width + 'x' + screen.height + ' view ' + (vv ? n(vv.width) + 'x' + n(vv.height) + ' at ' + n(vv.offsetTop) + ' x' + vv.scale.toFixed(2) : '?') +
+                ' safe-top ' + getComputedStyle(noteEl).paddingTop,
+            'colour ' + look.colour + ' from ' + look.from + ', header paint starts ' + look.top,
+            'strip ' + (strip && strip.isConnected ? box(strip) + ' back ' + box(strip.firstChild) : 'none'),
+            ...chain,
+            metas,
+        ].join('\n');
+        if (noteEl.firstChild.textContent !== lines) noteEl.firstChild.textContent = lines;
     }
 
     // Reddit fills the header in as you move between pages: place a new arrow
