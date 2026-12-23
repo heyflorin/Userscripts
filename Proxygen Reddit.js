@@ -50,9 +50,12 @@ function inject(context, request, response) {
     const headEnd = html.indexOf("</head>", headStart);
     if (headEnd < 0) return response;
 
-    // Changes daily, so devices don't sit on jsDelivr's 7-day browser cache.
-    const day = new Date().toISOString().slice(0, 10);
-    const url = file => REPO + encodeURIComponent(file) + "?d=" + day;
+    // A new address on every page load, so a device never uses its own saved
+    // copy (jsDelivr lets it keep one for 7 days). About 83 KB, 0.1 s.
+    // jsDelivr's servers keep a copy too, for up to 12 hours: after a push, open
+    // https://purge.jsdelivr.net/gh/heyflorin/Userscripts@main/<file> to clear it.
+    const stamp = Date.now();
+    const url = file => REPO + encodeURIComponent(file) + "?t=" + stamp;
 
     // Loosen Reddit's security policy just enough, rather than deleting it.
     const policyKeys = headerKeys(response, "content-security-policy");
