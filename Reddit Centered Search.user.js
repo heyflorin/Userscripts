@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.7
+// @version      0.1.8
 // @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -65,10 +65,11 @@
     if (!root || alive('rcsb')) return;
     document.addEventListener('rcsb:ping', () => root.setAttribute('data-rcsb-alive', ''));
     const OTHER = alive('rcs');
+    const BY_TAG = !!(document.currentScript && document.currentScript.src);
     const SOURCE = document.currentScript && document.currentScript.src ? document.currentScript.src.replace(/^.*(?=\?)/, 'Proxygen ') : 'an extension';
 
     // --- Status bar (Home Screen app on iPad / iPhone only) --------------------
-    const VERSION = '0.1.7';
+    const VERSION = '0.1.8';
     const touch = navigator.maxTouchPoints > 0;
     const mode = ['standalone', 'fullscreen', 'minimal-ui'].find(m => window.matchMedia('(display-mode: ' + m + ')').matches) || 'browser';
     const homeScreenApp = touch && (navigator.standalone === true || mode !== 'browser');
@@ -106,7 +107,6 @@
         return { colour, from, top: top > 0 && top < 80 ? Math.ceil(top) : 0 };
     }
     function syncStatusBar() {
-        if (touch) note();
         if (!homeScreenApp || !document.querySelector('header')) return;
         if (!strip) {
             strip = document.createElement('rcs-statusbar');   // not a <div>: page-level rules hide some of those
@@ -143,7 +143,7 @@
         if (!noteEl) {
             noteEl = document.createElement('rcs-note');
             setAll(noteEl, {
-                display: 'block', position: 'fixed', left: '12px', right: '12px', bottom: '24px', 'z-index': '2147483647',
+                display: 'block', position: 'fixed', left: '12px', right: '12px', top: '140px', 'z-index': '2147483647',
                 'padding-top': 'env(safe-area-inset-top, 0px)', background: '#e25a00', color: '#fff', 'border-radius': '10px',
             });
             const text = document.createElement('rcs-note-text');
@@ -155,7 +155,7 @@
                 noteEl.remove();
             });
         }
-        if (!noteEl.isConnected) document.documentElement.appendChild(noteEl);
+        if (!noteEl.isConnected) document.body.appendChild(noteEl);
         const n = Math.round, vv = window.visualViewport, look = headerLook();
         const box = el => { if (!el) return 'none'; const r = el.getBoundingClientRect(); return n(r.left) + ',' + n(r.top) + ' ' + n(r.width) + 'x' + n(r.height); };
         const header = document.querySelector('header');
@@ -170,6 +170,7 @@
             'Status bar check, Centered Search ' + VERSION + ' (screenshot this, then tap to close)',
             'loaded from ' + SOURCE + ', another copy already running: ' + (OTHER ? 'YES' : 'no'),
             'app: standalone=' + navigator.standalone + ' mode=' + mode + ' touch=' + navigator.maxTouchPoints + ' -> ' + (homeScreenApp ? 'yes' : 'NO'),
+            'page top ' + (vv ? vv.pageTop : '?') + ' scroll ' + scrollY + ' hidden ' + document.hidden + (problem ? ' PROBLEM ' + problem : ''),
             'window ' + innerWidth + 'x' + innerHeight + ' screen ' + screen.width + 'x' + screen.height + ' view ' + (vv ? n(vv.width) + 'x' + n(vv.height) + ' at ' + n(vv.offsetTop) + ' x' + vv.scale.toFixed(2) : '?') +
                 ' safe-top ' + getComputedStyle(noteEl).paddingTop,
             'colour ' + look.colour + ' from ' + look.from + ', header paint starts ' + look.top,
@@ -180,10 +181,13 @@
         if (noteEl.firstChild.textContent !== lines) noteEl.firstChild.textContent = lines;
     }
 
-    // No page writes while iOS rubber-bands at the top.
-    const bouncing = () => window.scrollY < 0 || (window.visualViewport ? window.visualViewport.pageTop < 0 : false);
-    const tick = () => { if (!document.hidden && !bouncing()) syncStatusBar(); };
-    if (touch) {
+    // Not held back while the page is hidden or over-scrolled, like the rest of
+    // this script is: a fixed strip moves nothing, and an app whose page starts
+    // below the status bar may report being over-scrolled all the time.
+    let problem = '';
+    const attempt = (fn) => { try { fn(); } catch (e) { problem = fn.name + ': ' + e; } };
+    const tick = () => { attempt(syncStatusBar); attempt(note); };
+    if (touch || BY_TAG) {
         tick();
         document.addEventListener('DOMContentLoaded', tick);
         setInterval(tick, 1000);
