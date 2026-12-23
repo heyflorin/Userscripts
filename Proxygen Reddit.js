@@ -1,8 +1,10 @@
 // Proxygen script: loads the Reddit tweaks from github.com/heyflorin/Userscripts.
 // Rule settings: Scheme HTTPS, Method GET, Host www.reddit.com, URI empty.
 
-const REPO = "https://cdn.jsdelivr.net/gh/heyflorin/Userscripts@main/";
-const CDN = "https://cdn.jsdelivr.net";
+// GitHub Pages serves the main branch and updates itself a minute or two after
+// each push.
+const SITE = "https://heyflorin.github.io";
+const REPO = SITE + "/Userscripts/";
 
 const STYLES = ["Reddit.css"];
 
@@ -50,10 +52,7 @@ function inject(context, request, response) {
     const headEnd = html.indexOf("</head>", headStart);
     if (headEnd < 0) return response;
 
-    // A new address on every page load, so a device never uses its own saved
-    // copy (jsDelivr lets it keep one for 7 days). About 83 KB, 0.1 s.
-    // jsDelivr's servers keep a copy too, for up to 12 hours: after a push, open
-    // https://purge.jsdelivr.net/gh/heyflorin/Userscripts@main/<file> to clear it.
+    // A new address on every page load, so a device never uses its own saved copy.
     const stamp = Date.now();
     const url = file => REPO + encodeURIComponent(file) + "?t=" + stamp;
 
@@ -93,9 +92,9 @@ function loosenPolicy(header) {
             const kept = rules.get(from).filter(v => v !== "'none'" && !(drop && drop.test(v)));
             rules.set(name, [...new Set([...kept, ...extra])]);
         };
-        allow("script-src-elem", ["script-src"], [CDN]);
+        allow("script-src-elem", ["script-src"], [SITE]);
         // The tweaks add <style> elements; a nonce or hash here would cancel 'unsafe-inline'.
-        allow("style-src-elem", ["style-src"], [CDN, "'unsafe-inline'"], /^'(nonce|sha\d+)-/i);
+        allow("style-src-elem", ["style-src"], [SITE, "'unsafe-inline'"], /^'(nonce|sha\d+)-/i);
         // YouTube Embed Login swaps other players for www.youtube.com ones.
         allow("frame-src", ["child-src"], ["https://www.youtube.com"]);
         // Would stop the tweaks from building their buttons with innerHTML.
