@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.11
+// @version      0.1.12
 // @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -274,12 +274,13 @@
     // While the sidebar toggles, Reddit can hide, rebuild or misplace the handle
     // for a moment. Taking that at face value would drop the arrow back to its
     // original spot and then move it out again. So the handle's resting place is
-    // remembered for each sidebar state, and used until the handle is back.
+    // remembered for each sidebar state (also for the next visit), and used until
+    // the handle is back.
     const DOUBT_MS = 800;       // a missing handle is believed after this long
     const REST_MS = 400;        // unmoved for this long, the handle is at rest
     const REST_KEY = 'rcs-handle-rest';
     let rest = {};
-    try { rest = JSON.parse(sessionStorage.getItem(REST_KEY)) || {}; } catch (e) { /* start empty */ }
+    try { rest = JSON.parse(localStorage.getItem(REST_KEY)) || {}; } catch (e) { /* start empty */ }
     let lastEdge = null, lastState = '', movedAt = 0;   // the handle at the last look
     let wasNear = false, doubtSince = 0;
     const sidebarState = () => document.querySelector('.flex-nav-expanded') ? 'expanded'
@@ -315,9 +316,11 @@
             if (b.width > 0 && b.top < a.bottom - 1 && b.bottom > a.top + 1) near = true;
         }
         const now = performance.now(), state = sidebarState();
-        const lowest = Math.min(...Object.values(rest));            // Infinity when nothing is known
+        const lowest = Math.min(...Object.values(rest));
         const seen = edge !== -Infinity;
-        const doubtful = wasNear && (!seen || !near || (lowest !== Infinity && edge < lowest - 2));
+        // Further left than ever is only suspect once this state's own spot is
+        // known: the first collapse always is, and the arrow must not wait for it.
+        const doubtful = wasNear && (!seen || !near || (state in rest && edge < lowest - 2));
         if (doubtful && !doubtSince) doubtSince = now;
         if (!doubtful) doubtSince = 0;
         if (doubtful && now - doubtSince < DOUBT_MS) {
@@ -331,7 +334,7 @@
                 follow(REST_MS + 100);                              // still moving: keep following
             } else if (near && now - movedAt >= REST_MS && rest[state] !== edge) {
                 rest[state] = edge;
-                try { sessionStorage.setItem(REST_KEY, JSON.stringify(rest)); } catch (e) { /* this page only */ }
+                try { localStorage.setItem(REST_KEY, JSON.stringify(rest)); } catch (e) { /* this page only */ }
             }
         }
         wasNear = seen ? near : near && doubtful && now - doubtSince < DOUBT_MS;
