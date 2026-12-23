@@ -1,0 +1,110 @@
+/* Canopy rules for www.reddit.com */
+/* Exported 2026-12-23 */
+/* 20 rules */
+
+/* Rule 1: Right Sidebar — remove */
+#right-sidebar-container {
+  display: none !important;
+}
+
+/* Rule 2: Games Section — remove */
+#left-sidebar > nav > faceplate-tracker > games-section-badge-controller {
+  display: none !important;
+}
+
+/* Rule 3: Ad Icon — remove */
+div:nth-of-type(3) > div:nth-of-type(1) > span:nth-of-type(1) > span {
+  display: none !important;
+}
+
+/* Rule 4: "Create" text — remove */
+#create-post > span > span:nth-of-type(2) {
+  display: none !important;
+}
+
+/* Rule 5: Article borders — style */
+shreddit-post[id^="t3_"] {
+  padding: 25px !important;
+  border: 1px #333 dashed !important;
+}
+
+/* Rule 6: Sidebar: Full height — style */
+#left-sidebar {
+  height: 100vh !important;
+}
+
+/* Rule 7: Sidebar: To top — style */
+#left-sidebar-container {
+  z-index: 999 !important;
+}
+
+/* Rule 8: Related communities — remove */
+div > shreddit-feed > faceplate-batch:nth-of-type(1) > in-feed-community-recommendations {
+  display: none !important;
+}
+
+/* Rule 9: Detail top padding — style */
+#main-content > shreddit-title {
+  margin-top: 15px !important;
+}
+
+/* Rule 10: Extra sidebar lines — remove */
+nav.z-2 > hr.w-100.my-sm.border-neutral-border-weak {
+  display: none !important;
+}
+
+/* Rule 11: Sidebar recent — style */
+#recent-communities-section {
+  border-bottom: none !important;
+  margin-bottom: 0px !important;
+  padding-bottom: 0px !important;
+}
+
+/* Rule 12: Sidebar footer — remove */
+#left-sidebar > nav > div:nth-of-type(2) {
+  display: none !important;
+}
+
+/* Rule 13: Reddit logo — remove */
+#reddit-logo {
+  display: none !important;
+}
+
+/* Rule 14: Sidebar button — style */
+button[id^="flex-nav-"] {
+  margin-top: 25px !important;
+  zoom: 0.9 !important;
+  margin-right: 2px !important;
+}
+
+/* Rule 15: Search box — style */
+nav > div:nth-of-type(2) > div > div {
+  margin-top: 5px !important;
+  zoom: 0.8 !important;
+}
+
+/* Rule 16: Start a community — remove */
+#left-sidebar > nav > left-nav-top-section > li:nth-of-type(5) {
+  display: none !important;
+}
+
+/* Rule 17: Sidebar shift up — style */
+div[id^="flex-left-nav-"] {
+  top: 0 !important;
+  height: 100vh !important;
+}
+
+/* Rule 18: Detail/explore width — style */
+#subgrid-container > div {
+  display: block !important;
+}
+
+/* Rule 19: Show more grid — remove */
+#interest-home-feed-main > shreddit-feed > in-feed-community-recommendations > show-more-grid {
+  display: none !important;
+}
+
+/* Rule 20: Subreddit highlights — hide */
+#main-content > community-highlight-carousel {
+  display: none !important;
+}
