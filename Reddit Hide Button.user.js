@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Hide Button
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.1
+// @version      0.1.2
 // @description  Puts a Hide button on every post card, next to Share, so hiding a post no longer needs the "..." menu.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -40,7 +40,7 @@
         document.addEventListener('rhb:ping', () => document.documentElement.setAttribute('data-rhb-alive', ''));
     }
 
-    const VERSION = '0.1.1';
+    const VERSION = '0.1.2';
     const LABELS = ['hide', 'hide post'];          // the menu entry's text, lower case
     const MENU = 'shreddit-post-overflow-menu';
     const ICON = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10z"/><circle cx="10" cy="10" r="2.4"/><path d="M3.5 3.5l13 13"/></svg>';
@@ -73,6 +73,16 @@
         return null;
     }
 
+    // The stacking level Reddit gives its own pill: set on the pill itself or on
+    // a box around it inside the row.
+    function liftOf(pill, row) {
+        for (let n = pill; n && n !== row; n = n.parentElement) {
+            const z = parseInt(getComputedStyle(n).zIndex, 10);
+            if (z > 0) return z;
+        }
+        return 1;
+    }
+
     function makeButton(row, pill, post) {
         const b = document.createElement('button');
         b.type = 'button';
@@ -92,8 +102,9 @@
             'line-height: 1', gap ? '' : 'margin-left: 8px',
             // Reddit lays an invisible link to the post over the whole card and
             // lifts its own buttons above it. Without the same lift a tap on
-            // this button lands on that link and opens the post.
-            'position: relative', 'z-index: 10', 'pointer-events: auto',
+            // this button lands on that link and opens the post. No higher than
+            // Reddit's own, though, or it is drawn over the page header too.
+            'position: relative', 'z-index: ' + liftOf(pill, row), 'pointer-events: auto',
         ].filter(Boolean).join(' !important; ') + ' !important;';
         b.addEventListener('click', e => {
             e.preventDefault();
