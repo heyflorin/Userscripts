@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.43
+// @version      0.4.44
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -1272,6 +1272,7 @@ button[${MARK}]:hover,
         for (const el of document.querySelectorAll('[' + BAR + '], [' + BAR_IN + '], [' + BAR_FIRST + ']')) {
             el.removeAttribute(BAR);
             el.removeAttribute(BAR_IN);
+            if (el.hasAttribute(BAR_FIRST)) el.style.removeProperty('margin-left');
             el.removeAttribute(BAR_FIRST);
         }
         bar = null;
@@ -1383,6 +1384,29 @@ button[${MARK}]:hover,
         return bar;
     }
 
+    // Keep the first sort menu at least MENU_INSET from the left edge of the
+    // content column. On community pages it starts right at that edge, and its
+    // pop-up list, which reaches a little further left than its button, was
+    // cut off by the sidebar.
+    const MENU_INSET = 16;
+    function insetMenus(first) {
+        const slot = bar && bar.querySelector('[' + BAR_FIRST + ']');
+        if (!slot || !first.isConnected) return;
+        const x = bar.getBoundingClientRect().left;
+        let edge = x;      // the column's edge, found the same way as in drawLine
+        for (let n = (stickHolder || bar).parentElement; n && n !== document.body; n = n.parentElement) {
+            const l = n.getBoundingClientRect().left;
+            if (l < x - 48) break;
+            if (l < edge) edge = l;
+        }
+        const cur = parseFloat(slot.style.getPropertyValue('margin-left')) || 0;
+        const gap = first.getBoundingClientRect().left - cur - edge;      // with no margin of ours
+        const m = Math.max(0, Math.min(MENU_INSET, Math.round(MENU_INSET - gap)));
+        if (Math.abs(m - cur) < 1) return;
+        if (m) slot.style.setProperty('margin-left', m + 'px', 'important');
+        else slot.style.removeProperty('margin-left');
+    }
+
     // Give the Heat menu the same distance from the right edge of the post
     // area as the first sort menu has from its left edge. heatRight (viewport
     // x of the menu's right edge) is what the Re-rank pill lines up with.
@@ -1467,6 +1491,7 @@ button[${MARK}]:hover,
                 if (control.parentElement !== row || row.lastElementChild !== control) row.appendChild(control);
                 syncRowFont(dds);
                 alignRow();
+                insetMenus(dds[0]);
                 insetControl(dds[0]);
                 measureSticky();
                 syncSticky();
