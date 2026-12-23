@@ -1,5 +1,15 @@
 // Proxygen script: loads the Reddit tweaks from github.com/heyflorin/Userscripts.
-// Rule settings: Scheme HTTPS, Method GET, Host www.reddit.com, URI empty.
+//
+// PROXYGEN SETUP (iPhone / iPad). iOS stops Proxygen when it uses more than
+// 50 MB of memory, so it should handle as little as possible.
+//  - Add this script twice, both with Scheme HTTPS, Method GET and Host
+//    www.reddit.com: one with URI /r/* and one with URI / (never empty: that
+//    runs it on every small piece Reddit loads, and Proxygen pauses itself).
+//  - Advanced: Limit Channel Count on. History Recording: Cache Size 3 GB.
+//  - TLS Proxy: include *.reddit.com. "Any Host" cannot be removed and Excluded
+//    wins over Included, so exclude by length: www.reddit.com has 14 characters.
+//    Add 15 question marks and a star, then one entry each of 4 to 13 question
+//    marks, then other 14-character sites by name (www.google.com, ...).
 
 // GitHub Pages serves the main branch and updates itself a minute or two after
 // each push.
