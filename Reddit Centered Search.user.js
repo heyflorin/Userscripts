@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.10
+// @version      0.1.11
 // @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -77,29 +77,22 @@
         setAll(el, { visibility: 'visible', opacity: '1', transform: 'none', 'clip-path': 'none', 'max-width': 'none', 'max-height': 'none', 'min-height': '0' });
         return el;
     };
-    let strip = null, stripLook = '';
+    let strip = null, stripColour = '';
 
     function solid(el) {
         const c = getComputedStyle(el).backgroundColor;
         const m = /^rgba\((?:[^,]+,){3}\s*([\d.]+)\s*\)$/.exec(c) || /\/\s*([\d.]+)\s*\)$/.exec(c);
         return !c || c === 'transparent' || (m && parseFloat(m[1]) < 0.75) ? '' : c;
     }
-    // What the header looks like: its colour, and how far down the screen its
-    // painted part starts (below the status bar, if the page runs under it).
-    function headerLook() {
+    function headerColour() {
         const header = document.querySelector('header');
-        let colour = '', top = 0;
         for (let n = header && (header.querySelector('nav') || header); n; n = n.parentElement) {
             const c = solid(n);
-            if (!c) continue;
-            colour = c;
-            if (n !== root && n !== document.body) top = n.getBoundingClientRect().top;
-            break;
+            if (c) return c;
         }
         // Painted some other way (a pseudo-element, a sibling): Reddit's page colour.
-        colour = colour || getComputedStyle(root).getPropertyValue('--color-neutral-background').trim() ||
+        return getComputedStyle(root).getPropertyValue('--color-neutral-background').trim() ||
             (root.classList.contains('theme-light') ? '#ffffff' : '#0e1113');
-        return { colour, top: top > 0 && top < 80 ? Math.ceil(top) : 0 };
     }
     function syncStatusBar() {
         if (!document.querySelector('header')) return;
@@ -112,18 +105,20 @@
                 '-webkit-background-clip': 'text', 'background-clip': 'text',
             });
             const back = make('p', 'rcs-statusbar-back');
-            setAll(back, { display: 'block', margin: '0', padding: '0', position: 'absolute', top: '-80px', left: '0', right: '0', 'pointer-events': 'none' });
+            // The height comes from the device, never from where the header is: while
+            // the page bounces at the top the header sits lower for a moment, and
+            // this would stretch down over it.
+            setAll(back, {
+                display: 'block', margin: '0', padding: '0', position: 'absolute', top: '-80px', left: '0', right: '0',
+                height: 'calc(80px + env(safe-area-inset-top, 0px))', 'pointer-events': 'none',
+            });
             strip.appendChild(back);
         }
-        const look = headerLook();
-        const key = look.colour + '|' + look.top;
-        if (key !== stripLook) {
-            stripLook = key;
-            strip.style.setProperty('background-color', look.colour, 'important');
-            setAll(strip.firstChild, {
-                'background-color': look.colour,
-                height: 'calc(80px + max(' + look.top + 'px, env(safe-area-inset-top, 0px)))',
-            });
+        const colour = headerColour();
+        if (colour !== stripColour) {
+            stripColour = colour;
+            strip.style.setProperty('background-color', colour, 'important');
+            strip.firstChild.style.setProperty('background-color', colour, 'important');
         }
         if (!strip.isConnected) document.documentElement.appendChild(strip);
     }
