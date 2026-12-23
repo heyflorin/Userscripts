@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Reddit Centered Search
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.4
-// @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle.
+// @version      0.1.5
+// @description  Centres Reddit's search box in the window, so it lines up with Safari's address bar, with the sidebar expanded or collapsed. Also keeps the back arrow clear of the sidebar and its handle, and the iPad / iPhone status bar solid when Reddit runs as a Home Screen app.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -31,6 +31,14 @@
 // and the round handle on its edge cover it. The arrow is shifted to just
 // right of the handle, wherever the handle is, so it is clear with the sidebar
 // expanded, collapsed, or moving. If nothing is in its way it is left alone.
+//
+// STATUS BAR. As a Home Screen app on iPad and iPhone, posts showed through
+// behind the clock while scrolling. The system only fills that area if it finds
+// a fixed or sticky element at the very top of the page that is full width,
+// more than 10px high and has a solid background-color (theme-color is not
+// looked at). So a strip like that is added, in the header's own colour. It
+// paints nothing over the header (background-clip: text) and lets taps through;
+// a backing in the same colour hangs above it, where the status bar is.
 //
 // NO FLASH. The script starts before the page is drawn and, while the page
 // loads, re-measures on every frame just before the browser paints it, so the
@@ -249,6 +257,57 @@
         putArrow(near ? Math.ceil(Math.max(0, edge + GAP - home)) : 0);
     }
 
+    // --- Status bar (Home Screen app on iPad / iPhone only) --------------------
+    const homeScreenApp = navigator.maxTouchPoints > 0 &&
+        (navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches);
+    let strip = null, stripColour = '';
+
+    function solid(el) {
+        const c = getComputedStyle(el).backgroundColor;
+        const m = /^rgba?\(([^)]+)\)$/.exec(c);
+        if (!m) return '';
+        const [r, g, b, a = '1'] = m[1].split(/[\s,/]+/);
+        return parseFloat(a) >= 0.75 ? 'rgb(' + r + ', ' + g + ', ' + b + ')' : '';
+    }
+    // The header's colour: its own, or that of whatever it is drawn on.
+    function headerColour() {
+        const header = document.querySelector('header');
+        if (!header) return '';
+        const inner = header.querySelector('nav');
+        for (let n = inner || header; n; n = n.parentElement) {
+            const c = solid(n);
+            if (c) return c;
+        }
+        return '';
+    }
+    function syncStatusBar() {
+        if (!homeScreenApp) return;
+        const colour = headerColour() || stripColour;
+        if (!colour) return;
+        if (!strip) {
+            strip = document.createElement('rcs-statusbar');   // not a <div>: page-level rules hide some of those
+            strip.setAttribute('aria-hidden', 'true');
+            const set = (el, css) => { for (const k in css) el.style.setProperty(k, css[k], 'important'); };
+            set(strip, {
+                display: 'block', position: 'fixed', top: '0', left: '0', right: '0', height: '11px',
+                margin: '0', padding: '0', border: '0', 'z-index': '2147483646', 'pointer-events': 'none',
+                '-webkit-background-clip': 'text', 'background-clip': 'text',
+            });
+            const back = document.createElement('rcs-statusbar-back');
+            set(back, {
+                display: 'block', position: 'absolute', bottom: '100%', left: '0', right: '0', height: '80px',
+                'pointer-events': 'none',
+            });
+            strip.appendChild(back);
+        }
+        if (colour !== stripColour) {
+            stripColour = colour;
+            strip.style.setProperty('background-color', colour, 'important');
+            strip.firstChild.style.setProperty('background-color', colour, 'important');
+        }
+        if (!strip.isConnected) document.documentElement.appendChild(strip);
+    }
+
     // Reddit fills the header in as you move between pages: place a new arrow
     // before it is painted rather than at the next once-a-second check.
     let watched = null;
@@ -273,6 +332,7 @@
 
     function sync() {
         if (bouncing()) return;
+        syncStatusBar();
         watchHeader();
         watchSidebar();
         syncArrow();                    // first: the search box keeps clear of it
