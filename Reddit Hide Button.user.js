@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Hide Button
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.1.2
+// @version      0.1.3
 // @description  Puts a Hide button on every post card, next to Share, so hiding a post no longer needs the "..." menu.
 // @author       heyflorin
 // @match        https://www.reddit.com/*
@@ -25,6 +25,10 @@
 // hidden / undo" notice and everything else is Reddit's own doing - the
 // script sends nothing to Reddit by itself.
 //
+// NARROW CARDS. Where the row has no room for it (two columns in portrait),
+// Share and Hide show only their icons, on all cards of that width so they look
+// alike. Wider cards keep the words.
+//
 // If the entry cannot be found the button says so, and a small orange note at
 // the bottom of the page lists what the menu contained (tap it to dismiss).
 
@@ -40,7 +44,7 @@
         document.addEventListener('rhb:ping', () => document.documentElement.setAttribute('data-rhb-alive', ''));
     }
 
-    const VERSION = '0.1.2';
+    const VERSION = '0.1.3';
     const LABELS = ['hide', 'hide post'];          // the menu entry's text, lower case
     const MENU = 'shreddit-post-overflow-menu';
     const ICON = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10z"/><circle cx="10" cy="10" r="2.4"/><path d="M3.5 3.5l13 13"/></svg>';
@@ -88,6 +92,7 @@
         b.type = 'button';
         b.className = 'rhb-hide';
         b.title = 'Hide this post';
+        b.setAttribute('aria-label', 'Hide this post');
         b.innerHTML = ICON + '<span>Hide</span>';
         const ps = getComputedStyle(pill);
         const h = parseFloat(ps.height) || 32;
@@ -114,6 +119,137 @@
         return b;
     }
 
+    // --- icons only where the words do not fit -------------------------------
+
+    const fits = new Map();          // row -> { post, row, b, own, undo, share }
+    const tight = new Map();         // post id -> widest row its words did not fit in
+    const MIN_GAP = 6;               // least space kept before the Hide button
+
+    // Every element in the row as drawn: through slots and open shadow roots.
+    function* drawn(root, depth = 0) {
+        if (depth > 12) return;
+        const kids = root.localName === 'slot' && root.assignedElements().length ? root.assignedElements()
+            : (root.shadowRoot || root).children;
+        for (const el of kids) { yield el; yield* drawn(el, depth + 1); }
+    }
+
+    // Reddit's Share button: the parts that hold the word, and its icon.
+    function findShare(row, b) {
+        const words = [];
+        let icon = null, button = null, host = null;
+        for (const el of drawn(row)) {
+            if (el === b || b.contains(el)) continue;
+            if (!host && el.localName.includes('share') && el.getBoundingClientRect().width > 40) host = el;
+            const own = Array.from(el.childNodes).filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim().toLowerCase();
+            if (own === 'share' && el.localName !== 'title' && el.getBoundingClientRect().width > 2) words.push(el);
+        }
+        if (!words.length) return host && { words, host };
+        for (let n = words[0]; n && n !== row; n = n.assignedSlot || n.parentElement || n.getRootNode().host) {
+            if (!icon) icon = n.querySelector('svg');
+            if (n.localName === 'button' || n.localName === 'a') { button = n; break; }
+        }
+        return { words, icon, button };
+    }
+
+    // Where the row is cut off on the right.
+    function limitOf(row, post) {
+        let right = Infinity;
+        for (let n = row; n; n = n.assignedSlot || n.parentElement || n.getRootNode().host) {
+            if (n === row || getComputedStyle(n).overflowX !== 'visible') right = Math.min(right, n.getBoundingClientRect().right);
+            if (n === post) break;
+        }
+        return right;
+    }
+
+    function setCompact(f, on) {
+        const word = f.b.querySelector('span');
+        if (!on) {
+            for (const [el, prop, value, priority] of f.undo.splice(0).reverse()) {
+                if (value) el.style.setProperty(prop, value, priority); else el.style.removeProperty(prop);
+            }
+            word.style.removeProperty('display');
+            f.share = null;
+            return;
+        }
+        if (!f.b.dataset.failed) word.style.setProperty('display', 'none', 'important');
+        if (f.share && [f.share.host, ...f.share.words].every(w => !w || w.isConnected)) return;
+        f.share = findShare(f.row, f.b);
+        if (!f.share) return;
+        const set = (el, prop, value) => {
+            f.undo.push([el, prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+            el.style.setProperty(prop, value, 'important');
+        };
+        const { words, icon, button, host } = f.share;
+        if (host) {                  // its inside cannot be read: show only its start, the icon
+            for (const [k, v] of [['display', 'inline-block'], ['flex-shrink', '0'], ['max-width', '40px'], ['overflow', 'hidden'], ['border-radius', '999px']]) set(host, k, v);
+            return;
+        }
+        for (const w of words) {
+            if (w.querySelector('svg')) { set(w, 'font-size', '0'); set(w, 'column-gap', '0'); }
+            else set(w, 'display', 'none');
+        }
+        // The space that kept the icon and the word apart.
+        for (let n = icon; n && n !== button; n = n.parentElement) { set(n, 'margin-left', '0'); set(n, 'margin-right', '0'); }
+        if (button && !button.hasAttribute('aria-label')) button.setAttribute('aria-label', 'Share');
+    }
+
+    // Two cards or more that are too narrow decide for all cards as narrow; a
+    // single one, with an unusually long row, only for itself.
+    const tightWidth = () => [...tight.values()].sort((a, b) => b - a)[1] || 0;
+
+    function fit(f) {
+        const { row, b, post } = f;
+        if (!row.isConnected || b.parentElement !== row) { release(f); return; }
+        const left = row.getBoundingClientRect().left, limit = limitOf(row, post), width = limit - left;
+        if (!(width > 0) || !b.getBoundingClientRect().width) return;       // not laid out
+        b.style.setProperty('padding', '0 12px', 'important');
+        b.style.setProperty('margin-left', f.margin, 'important');
+        const over = () => b.getBoundingClientRect().right - limit;
+        if (width > Math.max(f.own, tightWidth()) + 1) {
+            setCompact(f, false);
+            if (over() <= 1) return;
+            const before = tightWidth();
+            f.own = width;
+            tight.set(post.id || b, width);
+            if (tightWidth() > before) for (const other of [...fits.values()]) if (other !== f) fit(other);
+        }
+        setCompact(f, true);
+        // Large numbers can still push it out: tighten the button, then the space before it.
+        if (over() > 1) b.style.setProperty('padding', '0 8px', 'important');
+        const extra = over();
+        if (extra > 0) {
+            let prev = -Infinity;
+            const at = b.getBoundingClientRect().left;
+            for (const el of drawn(row)) {
+                if (el === b || b.contains(el)) continue;
+                const e = el.getBoundingClientRect();
+                if (e.width > 0 && e.height > 0 && e.right <= at + 1) prev = Math.max(prev, e.right);
+            }
+            const room = prev === -Infinity ? 0 : at - prev - MIN_GAP;
+            if (room > 0) b.style.setProperty('margin-left', (parseFloat(f.margin) - Math.min(room, extra)) + 'px', 'important');
+        }
+    }
+
+    const sizes = new ResizeObserver(entries => {
+        const todo = new Set();
+        for (const e of entries) for (const f of fits.values()) if (f.row === e.target || f.watched.includes(e.target)) todo.add(f);
+        for (const f of todo) fit(f);
+    });
+    function release(f) {
+        for (const el of [f.row, ...f.watched]) sizes.unobserve(el);
+        fits.delete(f.row);
+    }
+    // The row, and what is in it: numbers grow, and Reddit draws Share late or anew.
+    function keepFitting(post, row, b) {
+        for (const f of [...fits.values()]) if (!f.row.isConnected || f.b === b) release(f);
+        const watched = Array.from(row.children).filter(el => el !== b)
+            .flatMap(el => el.localName === 'slot' ? el.assignedElements({ flatten: true }) : [el]);
+        const f = { post, row, b, own: 0, undo: [], share: null, watched, margin: getComputedStyle(b).marginLeft };
+        fits.set(row, f);
+        for (const el of [row, ...watched]) sizes.observe(el);
+        fit(f);
+    }
+
     const buttons = new WeakMap();   // post -> its Hide button
 
     function pass() {
@@ -125,6 +261,7 @@
             if (b && b.parentElement === found.row) continue;
             if (!b) { b = makeButton(found.row, found.pill, post); buttons.set(post, b); }
             found.row.appendChild(b);
+            keepFitting(post, found.row, b);
         }
         return waiting;
     }
@@ -172,7 +309,14 @@
             press(entry);
         } catch (err) {
             label.textContent = 'Can’t hide';
-            setTimeout(() => { label.textContent = 'Hide'; }, 2500);
+            button.dataset.failed = '1';
+            label.style.removeProperty('display');
+            setTimeout(() => {
+                label.textContent = 'Hide';
+                delete button.dataset.failed;
+                const f = [...fits.values()].find(f => f.b === button);
+                if (f) fit(f);
+            }, 2500);
             report(post, err);
         } finally {
             delete button.dataset.busy;
