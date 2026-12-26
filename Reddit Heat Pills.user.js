@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.44
+// @version      0.4.45
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -630,6 +630,7 @@ button[${MARK}]:hover,
     function clearCssSticky() {
         if (stickEl) for (const k of ['position', 'top', 'z-index']) stickEl.style.removeProperty(k);
         if (stickMode === 'css') decorate(false);
+        unraise();
         unclip();
         triedClip = false;
         stickEl = null;
@@ -671,7 +672,65 @@ button[${MARK}]:hover,
     function headerZ() {
         const header = pageHeader();
         const hz = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
-        return String(Number.isFinite(hz) && hz > 1 ? hz - 1 : 1);
+        return String(Number.isFinite(hz) && hz > 1 ? hz - 1 : Math.max(1, cardZ + 1));
+    }
+    // Reddit's sort menus open inside the row, so they can never be drawn
+    // above anything the row itself is below. The row's block therefore has to
+    // sit above the post cards, which come later on the page and win a tie.
+    // In 'css' mode the sticky block has a level; in 'fixed' mode the row only
+    // had one while pinned, and back at the top of the page an open sort menu
+    // disappeared behind the first card.
+    let raisedEl = null, raisedPos = false;
+    function unraise() {
+        if (!raisedEl) return;
+        raisedEl.style.removeProperty('z-index');
+        if (raisedPos) raisedEl.style.removeProperty('position');
+        raisedEl = null;
+        raisedPos = false;
+    }
+    function raiseRow() {
+        const el = stickAncestor();
+        if (el !== raisedEl) {
+            if (stuck && (el === bar || raisedEl === bar)) return;   // setStuck looks after its style
+            unraise();
+            if (!el) return;
+            raisedEl = el;
+            if (getComputedStyle(el).position === 'static') { el.style.position = 'relative'; raisedPos = true; }
+        }
+        if (!el || (stuck && el === bar)) return;
+        const z = headerZ();
+        if (el.style.zIndex !== z) el.style.zIndex = z;
+    }
+    // The highest level the first cards take, if they have one: looked up when
+    // a menu is about to open, not on every pass.
+    let cardZ = 0;
+    function readCardZ() {
+        const level = (el, depth) => {
+            const cs = getComputedStyle(el);
+            const z = parseInt(cs.zIndex, 10);
+            if (Number.isFinite(z) && cs.position !== 'static') return z;
+            let top = 0;
+            if (depth > 0) for (const k of el.children) top = Math.max(top, level(k, depth - 1));
+            return top;
+        };
+        const feed = document.querySelector('shreddit-feed');
+        const block = stickAncestor();
+        if (!feed || !block) return;
+        let top = 0;
+        for (const post of Array.from(feed.querySelectorAll('shreddit-post')).slice(0, 6)) top = Math.max(top, level(post, 2));
+        // A level on something around the cards replaces the cards' own.
+        for (let n = feed.querySelector('shreddit-post')?.parentElement; n && n !== block.parentElement; n = n.parentElement) {
+            const cs = getComputedStyle(n), z = parseInt(cs.zIndex, 10);
+            if (Number.isFinite(z) && cs.position !== 'static') top = z;
+        }
+        if (top === cardZ) return;
+        cardZ = Math.max(0, top);
+        measureSticky();
+    }
+    for (const type of ['pointerdown', 'keydown']) {
+        document.addEventListener(type, (e) => {
+            if (bar && bar.isConnected && !bouncing() && e.target instanceof Node && bar.contains(e.target)) readCardZ();
+        }, true);
     }
     // CSS sticky does not work inside an ancestor with overflow: hidden. Such
     // ancestors are switched to overflow: clip, which clips the same way but
@@ -755,6 +814,7 @@ button[${MARK}]:hover,
             bar.style.left = r.left + 'px';
             bar.style.width = r.width + 'px';
         }
+        raiseRow();
         drawLine();
         watchStickParent();
     }
