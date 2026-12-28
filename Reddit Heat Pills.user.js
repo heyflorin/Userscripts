@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.46
+// @version      0.4.47
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -669,12 +669,10 @@ button[${MARK}]:hover,
         if (!h) return 0;
         return Math.max(0, Math.round((parseFloat(getComputedStyle(h).top) || 0) + h.offsetHeight));
     }
-    function headerZ(el) {
+    function headerZ() {
         const header = pageHeader();
         const hz = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
-        const z = Number.isFinite(hz) && hz > 1 ? hz - 1 : Math.max(1, cardZ + 1);
-        if (!lifted) return String(z);       // see fixOpenMenu
-        return String(el === lifted[0] ? menuZ : Math.max(1, Math.min(z, menuZ - 1)));
+        return String(Number.isFinite(hz) && hz > 1 ? hz - 1 : Math.max(1, cardZ + 1));
     }
     // Reddit's sort menus open inside the row, so they can never be drawn
     // above anything the row itself is below. The row's block therefore has to
@@ -700,7 +698,7 @@ button[${MARK}]:hover,
             if (getComputedStyle(el).position === 'static') { el.style.position = 'relative'; raisedPos = true; }
         }
         if (!el || (stuck && el === bar)) return;
-        const z = headerZ(el);
+        const z = headerZ();
         if (el.style.zIndex !== z) el.style.zIndex = z;
     }
     // The highest level the first cards take, if they have one: looked up when
@@ -734,23 +732,22 @@ button[${MARK}]:hover,
             if (bar && bar.isConnected && !bouncing() && e.target instanceof Node && bar.contains(e.target)) readCardZ();
         }, true);
     }
-    // An open menu of Reddit's above the posts is also looked at itself, on
-    // whatever row it is: News has only the narrow view menu, in a row that the
-    // steps above do not always recognise. If posts are drawn over it, its side
-    // of the page goes above theirs; if it reaches under the sidebar, the menu
-    // (not its button) moves right by just what is missing.
-    let menuZ = 0, lifted = null, menuTurn = 0;
+    // An open menu of Reddit's above the posts is shown in the browser's top
+    // layer (Popover API, like the Heat menu), where neither the posts nor the
+    // sidebar can cover or clip it, whatever row it is in: on News the levels
+    // above did not help. It stays where Reddit put it, except that it is moved
+    // right if it would reach under the sidebar. It is kept unseen for the
+    // frame or two this takes, so it does not jump or slide.
+    let topMenu = null, menuTurn = 0;
     const up = (n) => n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
-    function unlift() {
-        if (lifted) {
-            const [el, pos, z] = lifted;
-            if (pos !== null) el.style.position = pos;
-            el.style.zIndex = z;
-        }
-        lifted = null;
-        menuZ = 0;
+    const canTop = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function';
+    function menuStyle(el, props) {          // returns how to undo it
+        const was = Object.keys(props).map(k => [k, el.style.getPropertyValue(k), el.style.getPropertyPriority(k)]);
+        for (const [k, v] of Object.entries(props)) el.style.setProperty(k, v, 'important');
+        return () => { for (const [k, v, pr] of was) { if (v) el.style.setProperty(k, v, pr); else el.style.removeProperty(k); } };
     }
-    function openMenuIn(root, button) {
+    function openMenuIn(root) {
+        const button = root.getBoundingClientRect();
         let found = null;
         const look = (n, depth) => {
             if (found || depth > 14) return;
@@ -765,74 +762,74 @@ button[${MARK}]:hover,
         look(root, 0);
         return found;
     }
-    function fixOpenMenu(root) {
-        if (!root.isConnected || bouncing() || zoomedIn()) return;
-        const menu = openMenuIn(root, root.getBoundingClientRect());
-        const post = Array.from(document.querySelectorAll('shreddit-post')).find(p => p.getClientRects().length);
-        if (!menu || !post) return;
-        const q = menu.getBoundingClientRect();
-        // Left: the sidebar, and anything around the menu that clips it.
-        let edge = 0;
+    function menuEdge(menu) {                // nothing left of this can be seen
         const side = document.querySelector('#left-sidebar-container');
-        const sr = side && side.getBoundingClientRect();
-        if (sr && sr.width > 0 && sr.right < window.innerWidth / 2) edge = Math.max(edge, sr.right);
+        const r = side && side.getBoundingClientRect();
+        let edge = r && r.width > 0 && r.right < window.innerWidth / 2 ? r.right : 0;
         for (let n = up(menu); n && n !== document.body; n = up(n)) {
             if (getComputedStyle(n).overflowX !== 'visible') edge = Math.max(edge, n.getBoundingClientRect().left);
         }
-        const was = parseFloat(menu.style.getPropertyValue('translate')) || 0;
-        const move = Math.max(0, Math.ceil(edge + 8 - (q.left - was)));
-        if (Math.abs(move - was) >= 1) {
-            if (move) menu.style.setProperty('translate', move + 'px', 'important');
-            else menu.style.removeProperty('translate');
-        }
-        // Above the posts: compare the two sides where they part.
-        const covered = () => {
-            const m = menu.getBoundingClientRect();
-            for (const fx of [0.1, 0.5, 0.9]) for (const fy of [0.2, 0.5, 0.9]) {
-                const x = m.left + m.width * fx, y = m.top + m.height * fy;
-                if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
-                const at = document.elementFromPoint(x, y);
-                if (!at || root.contains(at)) continue;
-                if (at.closest('shreddit-post, article, shreddit-ad-post, #rhp-ownbar')) return true;
-                const f = at.closest('shreddit-feed');
-                if (f && !f.contains(root)) return true;
-            }
-            return false;
-        };
-        if (!covered()) return;
-        const mine = [];
-        for (let n = root; n; n = up(n)) mine.push(n);
-        let theirs = post;
-        while (theirs && up(theirs) && !mine.includes(up(theirs))) theirs = up(theirs);
-        const both = theirs && up(theirs);
-        const k = mine.indexOf(both);
-        if (k < 1) return;
-        const el = mine[k - 1];
-        if (!lifted || lifted[0] !== el) {
-            unlift();
-            const still = getComputedStyle(el).position === 'static';
-            lifted = [el, still ? el.style.position : null, el.style.zIndex];
-            if (still) el.style.position = 'relative';
-        }
-        const header = pageHeader();
-        const top = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
-        const max = Number.isFinite(top) && top > 1 ? top - 1 : 998;   // under the header (and the sidebar's 999)
-        for (const z of [1, 2, 5, 10, 50, 200, 998]) {
-            menuZ = Math.min(z, max);
-            el.style.zIndex = String(menuZ);
-            measureSticky();             // our own row stays under it
-            if (!covered() || menuZ === max) break;
-        }
+        return edge;
+    }
+    function dropTopMenu() {
+        if (!topMenu) return;
+        const { menu, undo, had } = topMenu;
+        topMenu = null;
+        try { if (menu.matches(':popover-open')) menu.hidePopover(); } catch (e) { /* already closed */ }
+        if (had === null) menu.removeAttribute('popover'); else menu.setAttribute('popover', had);
+        undo();
+    }
+    function followTopMenu() {               // keeps to its button; let go once Reddit closes it
+        if (!topMenu) return;
+        const { menu, root, dy, left, top } = topMenu;
+        const q = menu.getBoundingClientRect(), cs = getComputedStyle(menu);
+        if (!menu.isConnected || !root.isConnected || q.width < 2 || cs.display === 'none' || cs.visibility !== 'visible') { dropTopMenu(); return; }
+        const y = Math.round(root.getBoundingClientRect().top + dy);
+        if (y !== top) { topMenu.top = y; menu.style.setProperty('top', y + 'px', 'important'); }
+        requestAnimationFrame(followTopMenu);
+    }
+    function raiseMenu(root, menu) {
+        const q = menu.getBoundingClientRect(), cs = getComputedStyle(menu);
+        const left = Math.round(Math.max(q.left, menuEdge(menu) + 8)), top = Math.round(q.top);
+        const keep = {};                     // a popover gets its own look unless told otherwise
+        for (const k of ['padding', 'border', 'background-color', 'color', 'overflow-x', 'overflow-y']) keep[k] = cs.getPropertyValue(k);
+        const undo = menuStyle(menu, { ...keep, position: 'fixed', left: left + 'px', top: top + 'px', right: 'auto', bottom: 'auto',
+            'box-sizing': 'border-box', width: q.width + 'px', height: q.height + 'px', 'max-width': 'none', 'max-height': 'none', margin: '0',
+            transform: 'none', translate: 'none', transition: 'none', animation: 'none' });
+        const had = menu.getAttribute('popover');
+        topMenu = { menu, root, undo, had, left, top, dy: top - root.getBoundingClientRect().top };
+        try { menu.setAttribute('popover', 'manual'); menu.showPopover(); }
+        catch (e) { dropTopMenu(); return; }
+        requestAnimationFrame(followTopMenu);
     }
     document.addEventListener('click', (e) => {
+        if (!canTop || onPostPage()) return;
         const path = e.composedPath().filter(n => n.nodeType === 1);
-        if (path.some(n => n === control || n.localName === 'shreddit-post' || n.localName === 'header' || n.id === 'left-sidebar-container') || onPostPage()) return;
-        const root = path.filter(n => /dropdown|-menu$|layout/.test(n.localName) && n.localName !== 'shreddit-app').pop() ||
+        if (path.some(n => n === control || n.localName === 'shreddit-post' || n.localName === 'header' || n.id === 'left-sidebar-container')) return;
+        const root = path.filter(n => /dropdown|-menu$|layout/.test(n.localName)).pop() ||
             path.find(n => n.hasAttribute('aria-haspopup'))?.parentElement;
         const feed = document.querySelector('shreddit-feed');
         if (!root || root.contains(feed) || root.getBoundingClientRect().height > 120) return;
+        if (topMenu && topMenu.root === root) return;     // this click closes it
         const turn = ++menuTurn;
-        for (const ms of [0, 60, 160, 350, 700]) setTimeout(() => { if (turn === menuTurn) fixOpenMenu(root); }, ms);
+        let frames = 0, last = '', still = 0, unseen = null, seen = null;
+        const wait = () => {
+            const show = () => { if (unseen) unseen(); unseen = null; };
+            if (turn !== menuTurn || !root.isConnected || ++frames > 60 || bouncing() || zoomedIn()) { show(); return; }
+            const menu = openMenuIn(root);
+            if (menu !== seen) { show(); seen = menu; last = ''; }
+            if (menu) {
+                if (!unseen) unseen = menuStyle(menu, { opacity: '0', transition: 'none', animation: 'none' });
+                // Placed once it has stopped moving (at most a few frames).
+                const q = menu.getBoundingClientRect(), at = [q.left, q.top, q.width, q.height].map(Math.round).join();
+                still = at === last ? still + 1 : 0;
+                last = at;
+                if (still >= 1 || frames > 12) { show(); dropTopMenu(); raiseMenu(root, menu); return; }
+            }
+            requestAnimationFrame(wait);
+        };
+        wait();
+        queueMicrotask(() => { if (!seen && turn === menuTurn) { const m = openMenuIn(root); if (m) { seen = m; unseen = menuStyle(m, { opacity: '0', transition: 'none', animation: 'none' }); } } });
     }, true);
     // CSS sticky does not work inside an ancestor with overflow: hidden. Such
     // ancestors are switched to overflow: clip, which clips the same way but
@@ -902,7 +899,7 @@ button[${MARK}]:hover,
             const st = el.style;
             if (st.position !== 'sticky') st.setProperty('position', 'sticky', 'important');
             if (st.top !== top) st.top = top;
-            const z = headerZ(el);
+            const z = headerZ();
             if (st.zIndex !== z) st.zIndex = z;
             drawLine();
             watchStickParent();
@@ -1644,7 +1641,6 @@ button[${MARK}]:hover,
         const dds = sortDropdowns().filter(d => d.getClientRects().length > 0);   // shown ones only
         const anchor = dds[dds.length - 1];
         const path = location.pathname;
-        if (lifted && (lifted[3] ??= path) !== path) unlift();
         const enough = document.querySelectorAll('shreddit-post').length >= MIN_POSTS;
         let own = !anchor || ownPath === path;
         if (!own) {
