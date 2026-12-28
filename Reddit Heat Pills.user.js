@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.48
+// @version      0.4.49
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -623,9 +623,15 @@ button[${MARK}]:hover,
     function stickAncestor() {
         const feed = document.querySelector('shreddit-feed');
         if (!feed || !bar || bar.contains(feed)) return null;
-        let e = bar;
-        while (e.parentElement && !e.parentElement.contains(feed)) e = e.parentElement;
-        return e.parentElement ? e : null;
+        // The outermost one that has a box of its own: on a wrapper with
+        // display: contents neither sticky nor a stacking level does anything,
+        // and what is inside it sticks within the wrapper's parent.
+        let e = bar, best = bar;
+        while (e.parentElement && !e.parentElement.contains(feed)) {
+            e = e.parentElement;
+            if (getComputedStyle(e).display !== 'contents') best = e;
+        }
+        return e.parentElement ? best : null;
     }
     function clearCssSticky() {
         if (stickEl) for (const k of ['position', 'top', 'z-index']) stickEl.style.removeProperty(k);
@@ -1044,7 +1050,12 @@ button[${MARK}]:hover,
         // Reddit's line belongs to a container around the row, which leaves a
         // gap under the row that differs from feed to feed (and shows posts
         // through it while the row is stuck). Pull the line up to the row.
-        if (l && !stuck && lineEl !== bar && !bar.contains(lineEl)) {
+        // Not while the row is held under the header and the line has scrolled
+        // on without it: the gap then says nothing, and closing it moved the
+        // posts by a few pixels.
+        const apart = stickMode === 'css' && !(stickEl && stickEl.contains(lineEl)) &&
+            (pinned || window.scrollY + stickHeader > stickTop);
+        if (l && !stuck && !apart && lineEl !== bar && !bar.contains(lineEl)) {
             const gap = l.y - r.bottom;
             if (Math.abs(gap) >= 0.5 && Math.abs(gap) < 28) {
                 const cur = parseFloat(st.getPropertyValue('margin-bottom')) || 0;
@@ -1206,7 +1217,11 @@ button[${MARK}]:hover,
             return;
         }
         if (stuck && (!bar || !bar.isConnected || !stickHolder || !stickHolder.isConnected)) { setStuck(false); return; }
-        setStuck(Number.isFinite(stickTop) && window.scrollY + stickHeader > stickTop + 1);
+        // Pinned by script, the row always lands a little late, which shows as
+        // a jump. A row that rests right under the header therefore stays
+        // pinned, also at the top of the page: then there is nothing to see.
+        const near = Number.isFinite(stickTop) && stickTop - stickHeader <= 40;
+        setStuck(near || (Number.isFinite(stickTop) && window.scrollY + stickHeader > stickTop + 1));
     }
     window.addEventListener('scroll', () => {
         if (!stickRaf) stickRaf = requestAnimationFrame(syncSticky);
