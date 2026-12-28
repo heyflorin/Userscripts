@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.47
+// @version      0.4.48
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -746,6 +746,34 @@ button[${MARK}]:hover,
         for (const [k, v] of Object.entries(props)) el.style.setProperty(k, v, 'important');
         return () => { for (const [k, v, pr] of was) { if (v) el.style.setProperty(k, v, pr); else el.style.removeProperty(k); } };
     }
+    // Reddit places its open menu anew whenever the page scrolls, and a plain
+    // style.left = ... replaces even an !important value. Changes to the style
+    // are answered before the next paint, so the menu never shows elsewhere.
+    function holdStyle(el, props) {
+        const was = {}, want = {};
+        const read = (k) => [el.style.getPropertyValue(k), el.style.getPropertyPriority(k)];
+        const put = (k, v) => { el.style.setProperty(k, v, 'important'); want[k] = read(k); };
+        for (const k of Object.keys(props)) was[k] = read(k);
+        for (const [k, v] of Object.entries(props)) put(k, v);
+        const again = () => {
+            for (const k of Object.keys(want)) {
+                const [v, pr] = read(k);
+                if (v === want[k][0] && pr === want[k][1]) continue;
+                was[k] = [v, pr];            // what Reddit wants now: given back at the end
+                el.style.setProperty(k, want[k][0], 'important');
+            }
+        };
+        const watch = new MutationObserver(again);
+        watch.observe(el, { attributes: true, attributeFilter: ['style'] });
+        return {
+            set(k, v) { again(); put(k, v); },
+            undo() {
+                again();
+                watch.disconnect();
+                for (const [k, [v, pr]] of Object.entries(was)) { if (v) el.style.setProperty(k, v, pr); else el.style.removeProperty(k); }
+            },
+        };
+    }
     function openMenuIn(root) {
         const button = root.getBoundingClientRect();
         let found = null;
@@ -773,19 +801,21 @@ button[${MARK}]:hover,
     }
     function dropTopMenu() {
         if (!topMenu) return;
-        const { menu, undo, had } = topMenu;
+        const { menu, style, had } = topMenu;
         topMenu = null;
         try { if (menu.matches(':popover-open')) menu.hidePopover(); } catch (e) { /* already closed */ }
         if (had === null) menu.removeAttribute('popover'); else menu.setAttribute('popover', had);
-        undo();
+        style.undo();
     }
     function followTopMenu() {               // keeps to its button; let go once Reddit closes it
         if (!topMenu) return;
-        const { menu, root, dy, left, top } = topMenu;
+        const { menu, root, style, dx, dy, left, top } = topMenu;
         const q = menu.getBoundingClientRect(), cs = getComputedStyle(menu);
         if (!menu.isConnected || !root.isConnected || q.width < 2 || cs.display === 'none' || cs.visibility !== 'visible') { dropTopMenu(); return; }
-        const y = Math.round(root.getBoundingClientRect().top + dy);
-        if (y !== top) { topMenu.top = y; menu.style.setProperty('top', y + 'px', 'important'); }
+        const b = root.getBoundingClientRect();
+        const x = Math.round(b.left + dx), y = Math.round(b.top + dy);
+        if (x !== left) { topMenu.left = x; style.set('left', x + 'px'); }
+        if (y !== top) { topMenu.top = y; style.set('top', y + 'px'); }
         requestAnimationFrame(followTopMenu);
     }
     function raiseMenu(root, menu) {
@@ -793,11 +823,12 @@ button[${MARK}]:hover,
         const left = Math.round(Math.max(q.left, menuEdge(menu) + 8)), top = Math.round(q.top);
         const keep = {};                     // a popover gets its own look unless told otherwise
         for (const k of ['padding', 'border', 'background-color', 'color', 'overflow-x', 'overflow-y']) keep[k] = cs.getPropertyValue(k);
-        const undo = menuStyle(menu, { ...keep, position: 'fixed', left: left + 'px', top: top + 'px', right: 'auto', bottom: 'auto',
+        const style = holdStyle(menu, { ...keep, position: 'fixed', left: left + 'px', top: top + 'px', right: 'auto', bottom: 'auto',
             'box-sizing': 'border-box', width: q.width + 'px', height: q.height + 'px', 'max-width': 'none', 'max-height': 'none', margin: '0',
             transform: 'none', translate: 'none', transition: 'none', animation: 'none' });
         const had = menu.getAttribute('popover');
-        topMenu = { menu, root, undo, had, left, top, dy: top - root.getBoundingClientRect().top };
+        const b = root.getBoundingClientRect();
+        topMenu = { menu, root, style, had, left, top, dx: left - b.left, dy: top - b.top };
         try { menu.setAttribute('popover', 'manual'); menu.showPopover(); }
         catch (e) { dropTopMenu(); return; }
         requestAnimationFrame(followTopMenu);
