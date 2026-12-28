@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Heat Pills
 // @namespace    https://github.com/heyflorin/Userscripts
-// @version      0.4.45
+// @version      0.4.46
 // @description  Tints each post's vote and comment pills by how they rank against the other posts currently loaded, so busy posts stand out at a glance.
 // @match        https://www.reddit.com/*
 // @match        https://new.reddit.com/*
@@ -669,10 +669,12 @@ button[${MARK}]:hover,
         if (!h) return 0;
         return Math.max(0, Math.round((parseFloat(getComputedStyle(h).top) || 0) + h.offsetHeight));
     }
-    function headerZ() {
+    function headerZ(el) {
         const header = pageHeader();
         const hz = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
-        return String(Number.isFinite(hz) && hz > 1 ? hz - 1 : Math.max(1, cardZ + 1));
+        const z = Number.isFinite(hz) && hz > 1 ? hz - 1 : Math.max(1, cardZ + 1);
+        if (!lifted) return String(z);       // see fixOpenMenu
+        return String(el === lifted[0] ? menuZ : Math.max(1, Math.min(z, menuZ - 1)));
     }
     // Reddit's sort menus open inside the row, so they can never be drawn
     // above anything the row itself is below. The row's block therefore has to
@@ -698,7 +700,7 @@ button[${MARK}]:hover,
             if (getComputedStyle(el).position === 'static') { el.style.position = 'relative'; raisedPos = true; }
         }
         if (!el || (stuck && el === bar)) return;
-        const z = headerZ();
+        const z = headerZ(el);
         if (el.style.zIndex !== z) el.style.zIndex = z;
     }
     // The highest level the first cards take, if they have one: looked up when
@@ -732,6 +734,106 @@ button[${MARK}]:hover,
             if (bar && bar.isConnected && !bouncing() && e.target instanceof Node && bar.contains(e.target)) readCardZ();
         }, true);
     }
+    // An open menu of Reddit's above the posts is also looked at itself, on
+    // whatever row it is: News has only the narrow view menu, in a row that the
+    // steps above do not always recognise. If posts are drawn over it, its side
+    // of the page goes above theirs; if it reaches under the sidebar, the menu
+    // (not its button) moves right by just what is missing.
+    let menuZ = 0, lifted = null, menuTurn = 0;
+    const up = (n) => n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+    function unlift() {
+        if (lifted) {
+            const [el, pos, z] = lifted;
+            if (pos !== null) el.style.position = pos;
+            el.style.zIndex = z;
+        }
+        lifted = null;
+        menuZ = 0;
+    }
+    function openMenuIn(root, button) {
+        let found = null;
+        const look = (n, depth) => {
+            if (found || depth > 14) return;
+            const cs = getComputedStyle(n);
+            if (cs.display === 'none') return;
+            const q = n.getBoundingClientRect();
+            if ((cs.position === 'absolute' || cs.position === 'fixed') && cs.visibility === 'visible' &&
+                q.width > 80 && q.height > 50 && q.bottom > button.bottom + 30) { found = n; return; }
+            for (const k of (n.shadowRoot ? n.shadowRoot.children : [])) look(k, depth + 1);
+            for (const k of n.children) look(k, depth + 1);
+        };
+        look(root, 0);
+        return found;
+    }
+    function fixOpenMenu(root) {
+        if (!root.isConnected || bouncing() || zoomedIn()) return;
+        const menu = openMenuIn(root, root.getBoundingClientRect());
+        const post = Array.from(document.querySelectorAll('shreddit-post')).find(p => p.getClientRects().length);
+        if (!menu || !post) return;
+        const q = menu.getBoundingClientRect();
+        // Left: the sidebar, and anything around the menu that clips it.
+        let edge = 0;
+        const side = document.querySelector('#left-sidebar-container');
+        const sr = side && side.getBoundingClientRect();
+        if (sr && sr.width > 0 && sr.right < window.innerWidth / 2) edge = Math.max(edge, sr.right);
+        for (let n = up(menu); n && n !== document.body; n = up(n)) {
+            if (getComputedStyle(n).overflowX !== 'visible') edge = Math.max(edge, n.getBoundingClientRect().left);
+        }
+        const was = parseFloat(menu.style.getPropertyValue('translate')) || 0;
+        const move = Math.max(0, Math.ceil(edge + 8 - (q.left - was)));
+        if (Math.abs(move - was) >= 1) {
+            if (move) menu.style.setProperty('translate', move + 'px', 'important');
+            else menu.style.removeProperty('translate');
+        }
+        // Above the posts: compare the two sides where they part.
+        const covered = () => {
+            const m = menu.getBoundingClientRect();
+            for (const fx of [0.1, 0.5, 0.9]) for (const fy of [0.2, 0.5, 0.9]) {
+                const x = m.left + m.width * fx, y = m.top + m.height * fy;
+                if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
+                const at = document.elementFromPoint(x, y);
+                if (!at || root.contains(at)) continue;
+                if (at.closest('shreddit-post, article, shreddit-ad-post, #rhp-ownbar')) return true;
+                const f = at.closest('shreddit-feed');
+                if (f && !f.contains(root)) return true;
+            }
+            return false;
+        };
+        if (!covered()) return;
+        const mine = [];
+        for (let n = root; n; n = up(n)) mine.push(n);
+        let theirs = post;
+        while (theirs && up(theirs) && !mine.includes(up(theirs))) theirs = up(theirs);
+        const both = theirs && up(theirs);
+        const k = mine.indexOf(both);
+        if (k < 1) return;
+        const el = mine[k - 1];
+        if (!lifted || lifted[0] !== el) {
+            unlift();
+            const still = getComputedStyle(el).position === 'static';
+            lifted = [el, still ? el.style.position : null, el.style.zIndex];
+            if (still) el.style.position = 'relative';
+        }
+        const header = pageHeader();
+        const top = header ? parseInt(getComputedStyle(header).zIndex, 10) : NaN;
+        const max = Number.isFinite(top) && top > 1 ? top - 1 : 998;   // under the header (and the sidebar's 999)
+        for (const z of [1, 2, 5, 10, 50, 200, 998]) {
+            menuZ = Math.min(z, max);
+            el.style.zIndex = String(menuZ);
+            measureSticky();             // our own row stays under it
+            if (!covered() || menuZ === max) break;
+        }
+    }
+    document.addEventListener('click', (e) => {
+        const path = e.composedPath().filter(n => n.nodeType === 1);
+        if (path.some(n => n === control || n.localName === 'shreddit-post' || n.localName === 'header' || n.id === 'left-sidebar-container') || onPostPage()) return;
+        const root = path.filter(n => /dropdown|-menu$|layout/.test(n.localName) && n.localName !== 'shreddit-app').pop() ||
+            path.find(n => n.hasAttribute('aria-haspopup'))?.parentElement;
+        const feed = document.querySelector('shreddit-feed');
+        if (!root || root.contains(feed) || root.getBoundingClientRect().height > 120) return;
+        const turn = ++menuTurn;
+        for (const ms of [0, 60, 160, 350, 700]) setTimeout(() => { if (turn === menuTurn) fixOpenMenu(root); }, ms);
+    }, true);
     // CSS sticky does not work inside an ancestor with overflow: hidden. Such
     // ancestors are switched to overflow: clip, which clips the same way but
     // does not capture sticky. Only tried once sticky was seen not to hold.
@@ -800,7 +902,7 @@ button[${MARK}]:hover,
             const st = el.style;
             if (st.position !== 'sticky') st.setProperty('position', 'sticky', 'important');
             if (st.top !== top) st.top = top;
-            const z = headerZ();
+            const z = headerZ(el);
             if (st.zIndex !== z) st.zIndex = z;
             drawLine();
             watchStickParent();
@@ -1542,6 +1644,7 @@ button[${MARK}]:hover,
         const dds = sortDropdowns().filter(d => d.getClientRects().length > 0);   // shown ones only
         const anchor = dds[dds.length - 1];
         const path = location.pathname;
+        if (lifted && (lifted[3] ??= path) !== path) unlift();
         const enough = document.querySelectorAll('shreddit-post').length >= MIN_POSTS;
         let own = !anchor || ownPath === path;
         if (!own) {
