@@ -12,6 +12,7 @@
         'Reddit Heat Pills.user.js',
         'Reddit Centered Search.user.js',
         'Reddit YouTube Embed Login.user.js',
+        'Reddit Pull to Refresh.user.js',
     ];
     // Run once the page is parsed (@run-at document-end).
     const LATE = ['Reddit Hide Button.user.js'];
