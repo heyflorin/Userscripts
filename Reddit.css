@@ -28,9 +28,12 @@ shreddit-post[id^="t3_"] {
   border: 1px #333 dashed !important;
 }
 
-/* Rule 6: Sidebar: Full height — style */
+/* Rule 6: Sidebar: Full height — style
+   Fills the pinned panel (Rule 17) and scrolls inside it. */
 #left-sidebar {
-  height: 100vh !important;
+  height: 100% !important;
+  max-height: none !important;
+  overflow-y: auto !important;
 }
 
 /* Rule 7: Sidebar: To top — style */
@@ -88,10 +91,16 @@ nav > div:nth-of-type(2) > div > div {
   display: none !important;
 }
 
-/* Rule 17: Sidebar shift up — style */
+/* Rule 17: Sidebar shift up — style
+   Pinned to the top and bottom of the window, so it stays full height while
+   the page scrolls. 100vh alone let it scroll away on iPad, where 100vh also
+   differs from the visible height as Safari's bars change. */
 div[id^="flex-left-nav-"] {
+  position: fixed !important;
   top: 0 !important;
-  height: 100vh !important;
+  bottom: 0 !important;
+  height: auto !important;
+  max-height: none !important;
 }
 
 /* Rule 18: Detail/explore width — style */
